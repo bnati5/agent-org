@@ -68,6 +68,7 @@ The smoke test verifies WSL2 can reach `org-control`, then imports the installed
 Run these inside WSL2:
 
 ```bash
+export PATH="$HOME/.local/bin:$PATH"
 hermes gateway setup
 hermes gateway
 ```
@@ -100,8 +101,11 @@ If Docker Desktop is not responding, start Docker Desktop and rerun `.\scripts\v
 If Hermes is unhealthy:
 
 ```bash
+export PATH="$HOME/.local/bin:$PATH"
 hermes gateway status
 journalctl --user -u hermes-gateway --tail=100
 hermes gateway stop
 hermes gateway start
 ```
+
+If `hermes doctor` fails while probing `gh`, check whether WSL is picking up the Windows GitHub CLI from the inherited Windows path. That warning does not block Phase 0C `/org` routing.

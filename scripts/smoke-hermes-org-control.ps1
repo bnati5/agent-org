@@ -88,7 +88,7 @@ if ($PluginCheck.Trim() -ne "present") {
     exit 0
 }
 
-$HermesCheck = Invoke-Wsl 'command -v hermes >/dev/null 2>&1 && echo present || echo missing'
+$HermesCheck = Invoke-Wsl 'if command -v hermes >/dev/null 2>&1 || test -x "$HOME/.local/bin/hermes"; then echo present; else echo missing; fi'
 if ($HermesCheck.Trim() -ne "present") {
     Write-Host "Hermes is not installed in WSL2. Plugin import smoke will still run."
 }

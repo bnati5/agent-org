@@ -37,7 +37,7 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 ## Phase 0C Hermes research
 
 - Hermes should run in WSL2 on this workstation. Native Windows support exists but is less battle-tested.
-- Hermes was not installed in WSL2 during the research gate.
+- Hermes was not installed in WSL2 during the research gate. It was later installed under `~/.hermes/hermes-agent` with `messaging` and `web` extras.
 - `http://127.0.0.1:8000/health` was reachable from WSL2 during the research gate.
 - A normal Hermes user plugin is the right integration surface. Use `plugin.yaml` plus Python code under `~/.hermes/plugins/agent-org-control`.
 - `ctx.register_command("org", handler=...)` gives a controlled slash command path that works in CLI and gateway sessions.
@@ -45,6 +45,7 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 - `pre_tool_call` can block unsafe tool calls with an action of `block`.
 - Telegram allowlisting must use numeric user IDs through `TELEGRAM_ALLOWED_USERS`.
 - Hermes Telegram toolsets are broad by default, including terminal access, so Phase 0C must block non-org tools.
+- Noninteractive WSL shells may not include `~/.local/bin` in `PATH`; scripts now check `~/.local/bin/hermes` explicitly.
 
 ## Phase 0C security findings accepted
 

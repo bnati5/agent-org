@@ -27,8 +27,14 @@ src="$1"
 dest="$HOME/.hermes/plugins/agent-org-control"
 mkdir -p "$dest"
 cp -R "$src/." "$dest/"
+hermes_cmd=""
 if command -v hermes >/dev/null 2>&1; then
-  hermes plugins enable agent-org-control >/dev/null
+  hermes_cmd="$(command -v hermes)"
+elif [ -x "$HOME/.local/bin/hermes" ]; then
+  hermes_cmd="$HOME/.local/bin/hermes"
+fi
+if [ -n "$hermes_cmd" ]; then
+  "$hermes_cmd" plugins enable agent-org-control >/dev/null
   echo "Hermes plugin installed and enabled"
 else
   echo "Hermes is not installed in WSL2. Install Hermes, then rerun this script to enable the plugin."

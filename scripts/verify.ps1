@@ -149,7 +149,7 @@ Invoke-Step "Phase 0C Hermes status" {
         return
     }
 
-    wsl.exe bash -lc "command -v hermes >/dev/null 2>&1"
+    wsl.exe bash -lc 'command -v hermes >/dev/null 2>&1 || test -x "$HOME/.local/bin/hermes"'
     if ($LASTEXITCODE -eq 0) {
         Write-Host "Hermes is installed in WSL2"
     }

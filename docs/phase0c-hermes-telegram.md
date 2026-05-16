@@ -63,6 +63,17 @@ source ~/.bashrc
 hermes doctor
 ```
 
+If the installer hangs from a noninteractive PowerShell-launched WSL shell, use the direct install path:
+
+```bash
+mkdir -p ~/.hermes
+git clone --depth 1 --branch main https://github.com/NousResearch/hermes-agent.git ~/.hermes/hermes-agent
+cd ~/.hermes/hermes-agent
+~/.local/bin/uv sync --extra messaging --extra web --locked
+ln -sfn ~/.hermes/hermes-agent/venv/bin/hermes ~/.local/bin/hermes
+~/.local/bin/hermes --version
+```
+
 Configure Hermes with a local provider only. Use LiteLLM at `http://127.0.0.1:4000/v1` or Ollama at `http://127.0.0.1:11434/v1`.
 
 ## Configure Hermes Secrets
@@ -147,3 +158,11 @@ Invoke-RestMethod -Headers $headers -Uri "http://127.0.0.1:8000/v1/audit/<reques
 - The Hermes plugin blocks non-`agentorg_request` tool calls in Telegram contexts.
 - Compose ports stay loopback-only.
 - No Langfuse, Vikunja, n8n, MCP execution, OpenHands, cloud providers, or money actions.
+
+## Known Local Notes
+
+- Hermes is installed in WSL2 under `~/.hermes/hermes-agent`.
+- The `agent-org-control` plugin is enabled.
+- Hermes model config points at local LiteLLM on `http://127.0.0.1:4000/v1`.
+- Telegram and CLI toolsets are restricted to `agent-org-control`.
+- `hermes doctor` may hit a WSL `gh` permission error if it resolves the Windows GitHub CLI from the inherited Windows path. This does not block `/org`; install GitHub CLI inside WSL or remove the Windows `gh` path from WSL when GitHub checks matter.
