@@ -1,5 +1,10 @@
 name: CI
 
+# CI runs only offline-safe checks. It does not invoke verify-live-ops.ps1,
+# which requires a local WSL2 environment, Hermes, Docker secrets, and an
+# active gateway token. Live-ops verification is a local operator step only.
+# See docs/phase0d-live-ops.md for the manual live-ops verification procedure.
+
 on:
   pull_request:
     branches:
@@ -174,3 +179,44 @@ jobs:
       - name: Stop local stack
         if: always()
         run: docker compose down -v
+
+  pr-merge-guard:
+    name: pr merge guard
+    # This job runs only on direct pushes to main, not on pull requests.
+    # It fails if the triggering commit has no associated pull request,
+    # catching direct pushes that bypass the PR workflow.
+    # This is a process control compensating for absent branch protection
+    # on private free-plan repos. See docs/github-workflow.md for details.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Verify commit was merged via pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # First check if HEAD is a regular merge commit (two parents).
+          merge_sha=$(git log --merges -1 --format="%H" HEAD 2>/dev/null || echo "")
+          if [ "$merge_sha" = "${{ github.sha }}" ]; then
+            echo "OK: commit ${{ github.sha }} is a regular merge commit"
+            exit 0
+          fi
+          # For squash or rebase merges, git log --merges shows no parent.
+          # GitHub tracks the PR association even without a merge parent, so
+          # use the API to verify a PR exists for this commit.
+          prs=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '.[].number' 2>/dev/null || echo "")
+          if [ -z "$prs" ]; then
+            echo "No pull request found for commit ${{ github.sha }}."
+            echo "All commits to main must come from merged pull requests."
+            exit 1
+          fi
+          echo "OK: commit ${{ github.sha }} merged via PR(s): $prs"
