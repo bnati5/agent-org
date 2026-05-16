@@ -57,6 +57,7 @@ jobs:
           if ($LASTEXITCODE -gt 1) {
             throw "ripgrep failed during em dash scan"
           }
+          exit 0
 
       - name: Scan tracked files for secrets
         shell: pwsh
