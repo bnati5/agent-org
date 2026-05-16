@@ -78,14 +78,14 @@ The CI header comment in `.github/workflows/ci.yml` states this constraint expli
 
 ## PR Merge Guard
 
-The `pr-merge-guard` CI job catches direct pushes to `main` that bypass the pull request workflow. It runs only on `push` events to `main` (not on pull requests or workflow dispatches).
+The `pr-merge-guard` CI job catches direct pushes to `main` that bypass the pull request workflow. It runs only on `push` events to `main` (not on pull requests or workflow dispatches). It checks every commit listed in the push event payload, not just the final `HEAD` commit.
 
 The guard uses two checks in sequence:
 
 1. `git log --merges` - detects regular merge commits with two parents. This is the approach specified in the project requirements.
 2. GitHub API (`/commits/{sha}/pulls`) - handles squash and rebase merges, where `git log --merges` produces no output because the merged commit has a single parent.
 
-**Why both checks are needed:** The existing PRs in this repo were merged using squash or rebase strategy, so `git log --merges` alone would cause the guard to fail for all future legitimate PRs. The GitHub API tracks PR associations for squash and rebase merges and is used as the fallback.
+**Why both checks are needed:** The existing PRs in this repo were merged using squash or rebase strategy, so `git log --merges` alone would cause the guard to fail for all future legitimate PRs. The GitHub API tracks PR associations for squash and rebase merges and is used as the fallback for each pushed non-merge commit.
 
 **Limitation:** If GitHub's association API is unavailable or returns an empty result for a legitimate squash-merged PR (for example, due to rate limiting or a network error), the guard will fail. This is a false positive. In that case, re-run the failing job. If it continues to fail for a commit known to come from a PR, investigate with:
 
