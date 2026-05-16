@@ -1,0 +1,48 @@
+# Guardrails
+
+## Communication matrix
+
+Allowed:
+
+- `user -> org_control`
+- `org_control -> executive_manager`
+- `executive_manager -> department_manager`
+- `department_manager -> worker_agent`
+- `worker_agent -> same_department_manager`
+- `manager_agent -> manager_agent` through `org_control`
+- `worker_agent -> read knowledge_artifacts` where status is `approved`
+- `manager_agent -> approve knowledge_artifact` where status is `draft`
+- `human -> approve knowledge_artifact` where status is `draft`
+
+Blocked:
+
+- `worker_agent -> worker_agent` direct
+- `worker_agent -> different_department_worker` direct
+- `worker_agent -> executive_manager` direct
+- `any_agent -> external_tool` without `org_control` approval
+- `any_agent -> long_term_memory` write without approval
+- `any_agent -> secret` access
+- `any_agent -> self_permission_escalation`
+- `worker_agent -> write knowledge_artifacts`, which must become a draft proposal
+
+## Permission levels
+
+1. Read-only: inspect allowed local and public data only.
+2. Draft: produce plans, summaries, and queued proposals only.
+3. Sandbox: write only inside approved sandbox paths.
+4. Supervised external: external actions only after policy and approval.
+5. Bounded autonomous: recurring low-risk actions only after explicit approval.
+
+Phase 0 defaults to levels 1 and 2 only.
+
+## Audit policy
+
+- Audit records are JSONL.
+- Files rotate daily as `audit-YYYY-MM-DD.jsonl`.
+- Retention is 30 days.
+- Raw secrets are never stored.
+- Message summaries are redacted and truncated.
+
+## Future approval workflow
+
+Vikunja and Telegram will provide human approval later. Until then, policy returns `required_approval_level` and blocks the action.

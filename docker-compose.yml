@@ -1,0 +1,31 @@
+name: agent-org
+
+services:
+  org-control:
+    build:
+      context: ./services/org-control
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      AUDIT_DIR: /app/runtime/audit
+      LITELLM_BASE_URL: http://litellm:4000/v1
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./runtime/audit:/app/runtime/audit
+    depends_on:
+      - litellm
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    volumes:
+      - ./infra/litellm_config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:4000:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

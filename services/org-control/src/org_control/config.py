@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str = "org-control"
+    host: str = "127.0.0.1"
+    port: int = 8000
+    model_mode: str = "stub"
+    default_model: str = "agentorg-default"
+    reason_model: str = "agentorg-reason"
+    code_model: str = "agentorg-code"
+    litellm_base_url: str = "http://127.0.0.1:4000/v1"
+    litellm_api_key: str = "local-dev-placeholder"
+    audit_dir: Path = Path("runtime/audit")
+    audit_retention_days: int = 30
+
+
+def _int_env(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return int(value)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings(
+        host=os.getenv("ORG_CONTROL_HOST", "127.0.0.1"),
+        port=_int_env("ORG_CONTROL_PORT", 8000),
+        model_mode=os.getenv("ORG_CONTROL_MODEL_MODE", "stub"),
+        default_model=os.getenv("ORG_CONTROL_DEFAULT_MODEL", "agentorg-default"),
+        reason_model=os.getenv("ORG_CONTROL_REASON_MODEL", "agentorg-reason"),
+        code_model=os.getenv("ORG_CONTROL_CODE_MODEL", "agentorg-code"),
+        litellm_base_url=os.getenv("LITELLM_BASE_URL", "http://127.0.0.1:4000/v1"),
+        litellm_api_key=os.getenv("LITELLM_API_KEY", "local-dev-placeholder"),
+        audit_dir=Path(os.getenv("AUDIT_DIR", "runtime/audit")),
+        audit_retention_days=_int_env("AUDIT_RETENTION_DAYS", 30),
+    )

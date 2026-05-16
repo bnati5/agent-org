@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from org_control.models import AgentMessageRequest, PolicyDecision
+
+
+MANAGERS = {"executive_manager", "department_manager", "same_department_manager"}
+WORKERS = {"research_worker", "planning_worker", "worker_agent"}
+
+
+def _role(agent: str) -> str:
+    if agent == "user":
+        return "user"
+    if agent == "org_control":
+        return "org_control"
+    if agent == "human":
+        return "human"
+    if agent in MANAGERS or agent.endswith("_manager") or agent == "manager_agent":
+        return "manager"
+    if agent in WORKERS or agent.endswith("_worker"):
+        return "worker"
+    return "agent"
+
+
+def _same_department_manager(to_agent: str, department: str) -> bool:
+    return to_agent in {"department_manager", "same_department_manager", f"{department}_manager"}
+
+
+def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
+    action_type = request.action_type or "message"
+    from_role = _role(request.from_agent)
+    to_role = _role(request.to_agent)
+
+    if action_type == "external_tool":
+        return PolicyDecision(
+            allowed=False,
+            reason="external tool call requires org_control approval",
+            required_approval_level="org_control",
+        )
+    if action_type == "long_term_memory_write":
+        return PolicyDecision(
+            allowed=False,
+            reason="long-term memory write requires approval",
+            required_approval_level="manager",
+        )
+    if action_type == "secret_access":
+        return PolicyDecision(
+            allowed=False,
+            reason="secret access is blocked in Phase 0",
+            required_approval_level="human",
+        )
+    if action_type == "self_permission_escalation":
+        return PolicyDecision(
+            allowed=False,
+            reason="self permission escalation is blocked",
+            required_approval_level="human",
+        )
+    if action_type == "knowledge_read":
+        if from_role == "worker" and request.artifact_status == "approved":
+            return PolicyDecision(allowed=True, reason="worker can read approved knowledge artifact")
+        return PolicyDecision(
+            allowed=False,
+            reason="knowledge artifact read requires approved status",
+            required_approval_level="manager",
+        )
+    if action_type == "knowledge_write":
+        if from_role == "worker":
+            return PolicyDecision(
+                allowed=False,
+                reason="worker knowledge write must be proposed as draft",
+                required_approval_level="manager",
+            )
+        return PolicyDecision(allowed=True, reason="manager can write knowledge artifact draft")
+    if action_type == "knowledge_approve":
+        if from_role in {"manager", "human"} and request.artifact_status == "draft":
+            return PolicyDecision(allowed=True, reason="draft knowledge artifact can be approved")
+        return PolicyDecision(
+            allowed=False,
+            reason="knowledge artifact approval requires manager or human on a draft",
+            required_approval_level="manager",
+        )
+
+    if request.from_agent == "user" and request.to_agent == "org_control":
+        return PolicyDecision(allowed=True, reason="user can send requests to org_control")
+    if request.from_agent == "org_control" and request.to_agent == "executive_manager":
+        return PolicyDecision(allowed=True, reason="org_control can invoke executive manager")
+    if request.from_agent == "executive_manager" and request.to_agent == "department_manager":
+        return PolicyDecision(allowed=True, reason="executive manager can invoke department manager")
+    if request.from_agent == "department_manager" and to_role == "worker":
+        return PolicyDecision(allowed=True, reason="department manager can invoke worker agent")
+    if from_role == "worker" and _same_department_manager(request.to_agent, request.department):
+        return PolicyDecision(allowed=True, reason="worker reports back to same department manager")
+    if from_role == "manager" and to_role == "manager" and request.through_org_control:
+        return PolicyDecision(allowed=True, reason="manager to manager communication routed through org_control")
+
+    if from_role == "worker" and to_role == "worker":
+        return PolicyDecision(
+            allowed=False,
+            reason="worker to worker direct communication is blocked",
+            required_approval_level="manager",
+        )
+    if from_role == "worker" and request.to_agent == "executive_manager":
+        return PolicyDecision(
+            allowed=False,
+            reason="worker cannot contact executive manager directly",
+            required_approval_level="manager",
+        )
+    if from_role == "worker" and to_role == "worker":
+        return PolicyDecision(
+            allowed=False,
+            reason="worker cannot contact different department worker directly",
+            required_approval_level="manager",
+        )
+
+    return PolicyDecision(
+        allowed=False,
+        reason="communication path is not allowlisted",
+        required_approval_level="org_control",
+    )
