@@ -4,7 +4,7 @@
 
 ## Verification
 
-- [ ] `uv run pytest` from `services/org-control`
+- [ ] `uv run --extra dev pytest` from `services/org-control`
 - [ ] `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1`
 - [ ] Docker services remain bound to `127.0.0.1`
 - [ ] `git ls-files .env` returns no output

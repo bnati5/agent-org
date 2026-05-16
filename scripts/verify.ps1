@@ -32,7 +32,7 @@ function Get-DotEnvValue {
 Invoke-Step "Python tests" {
     Push-Location "services/org-control"
     try {
-        uv run pytest
+        uv run --extra dev pytest
     }
     finally {
         Pop-Location

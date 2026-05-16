@@ -28,7 +28,7 @@ cd agent-org
 copy .env.example .env
 cd services\org-control
 uv sync --extra dev
-uv run pytest
+uv run --extra dev pytest
 ```
 
 For Docker verification:

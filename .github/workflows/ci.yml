@@ -43,7 +43,7 @@ jobs:
 
       - name: Run Python tests
         working-directory: services/org-control
-        run: uv run --frozen pytest
+        run: uv run --frozen --extra dev pytest
 
       - name: Scan for em dashes
         shell: pwsh

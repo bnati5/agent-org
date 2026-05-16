@@ -37,7 +37,7 @@ Use the faster Python check while editing org-control:
 
 ```powershell
 cd C:\Projects\agent-org\services\org-control
-uv run pytest
+uv run --extra dev pytest
 ```
 
 Use GitHub Actions for repo-portable proof:
