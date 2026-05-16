@@ -20,6 +20,21 @@ Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented futu
 
 The initial Phase 0 Connect baseline is committed as `67e292e`.
 
+## GitHub Workflow
+
+The durable collaboration surface is the private GitHub repo `bnati5/agent-org`.
+
+- Work on feature branches.
+- Open PRs for non-trivial changes.
+- Let CI run before merge.
+- Leave a handoff note in the PR when another agent may need to continue.
+
+Continuation docs:
+
+- [docs/github-workflow.md](docs/github-workflow.md)
+- [docs/github-ops.md](docs/github-ops.md)
+- [docs/agent-handoff.md](docs/agent-handoff.md)
+
 ## Hardening
 
 Run the full hardening verification from the repo root:

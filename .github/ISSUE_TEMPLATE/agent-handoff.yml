@@ -1,0 +1,34 @@
+name: Agent handoff
+description: Capture enough state for another agent to continue safely.
+title: "[handoff] "
+labels:
+  - handoff
+body:
+  - type: textarea
+    id: current-status
+    attributes:
+      label: Current status
+      description: What is done, what branch or PR is active, and what still needs work.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Commands run and their results.
+    validations:
+      required: true
+  - type: textarea
+    id: blockers
+    attributes:
+      label: Blockers
+      description: Missing tokens, local setup gaps, failing checks, or decisions needed.
+    validations:
+      required: false
+  - type: textarea
+    id: next-action
+    attributes:
+      label: Next action
+      description: The exact next command or edit another agent should perform.
+    validations:
+      required: true

@@ -62,3 +62,12 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 - `org-control` remains the sole policy and audit authority.
 - Hermes is transport plus the `/org` command adapter. It is not a supervisor.
 - Do not add a separate Telegram bot, bridge service, Langfuse, Vikunja, n8n, MCP execution, OpenHands, cloud models, or databases in Phase 0C.
+
+## GitHub and CI subagent findings accepted
+
+- Keep the private GitHub repo as the durable handoff layer for Codex, Claude Code, and future agents.
+- Use feature branches, pull requests, PR handoff notes, issue templates, and `CODEOWNERS` instead of relying on local chat history.
+- Use GitHub Actions for repo-portable verification, but do not run live Hermes, Telegram, Ollama pulls, paid providers, MCP servers, or OpenHands in CI.
+- Split CI into Python/static checks and Docker smoke checks. This keeps failures easier to diagnose.
+- Check localhost-only published ports in CI so Compose cannot quietly widen exposure.
+- Private branch protection may require a paid GitHub plan. If unavailable, use process controls: no direct agent pushes to `main`, CI before merge, clear PR handoffs, and human-owned sensitive paths.

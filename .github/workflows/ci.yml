@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-and-static:
+    name: python and static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/org-control/uv.lock
+
+      - name: Install shell dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+
+      - name: Run Python tests
+        working-directory: services/org-control
+        run: uv run --frozen pytest
+
+      - name: Scan for em dashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $emDash = [string][char]0x2014
+          $matches = rg --fixed-strings $emDash -n . --glob "!services/org-control/.venv/**" --glob "!runtime/**" --glob "!.git/**"
+          if ($LASTEXITCODE -eq 0) {
+            throw "Em dash found:`n$matches"
+          }
+          if ($LASTEXITCODE -gt 1) {
+            throw "ripgrep failed during em dash scan"
+          }
+
+      - name: Scan tracked files for secrets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $trackedFiles = git ls-files
+          if ($trackedFiles -contains ".env") {
+            throw ".env is tracked, remove it from git"
+          }
+          $secretRegex = "sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|\b\d{6,}:[A-Za-z0-9_\-]{30,}\b|(?i:bearer\s+[A-Za-z0-9._\-]{30,})"
+          foreach ($file in $trackedFiles) {
+            if (-not (Test-Path $file -PathType Leaf)) {
+              continue
+            }
+            $text = Get-Content -Raw -Path $file
+            if ($text -match $secretRegex) {
+              throw "Potential real secret found in tracked file: $file"
+            }
+          }
+
+  docker-smoke:
+    name: docker smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Prepare runtime env
+        run: cp .env.example .env
+
+      - name: Validate Compose file
+        run: docker compose config
+
+      - name: Build org-control image
+        run: docker compose build org-control
+
+      - name: Start local stack
+        run: docker compose up -d --build
+
+      - name: Wait for org-control readiness
+        shell: bash
+        run: |
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:8000/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --tail=120 org-control
+          exit 1
+
+      - name: Verify localhost-only published ports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $services = docker compose ps --format json | ConvertFrom-Json
+          if ($null -eq $services) {
+            throw "No Docker Compose services returned"
+          }
+          foreach ($service in @($services)) {
+            foreach ($publisher in @($service.Publishers)) {
+              if ($publisher.URL -ne "127.0.0.1") {
+                throw "Service $($service.Service) publishes $($publisher.PublishedPort) on $($publisher.URL), expected 127.0.0.1"
+              }
+            }
+          }
+
+      - name: Run API smoke checks
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          def get_json(url):
+              with urllib.request.urlopen(url, timeout=10) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          health = get_json("http://127.0.0.1:8000/health")
+          if health.get("status") != "ok":
+              raise SystemExit("health check failed")
+
+          models = get_json("http://127.0.0.1:8000/v1/models")
+          model_ids = {model["id"] for model in models}
+          expected = {"agentorg-default", "agentorg-reason", "agentorg-code"}
+          missing = expected - model_ids
+          if missing:
+              raise SystemExit(f"missing model aliases: {sorted(missing)}")
+
+          body = json.dumps({
+              "message": "Research constraints and plan implementation steps.",
+              "department": "phase0",
+          }).encode("utf-8")
+          request = urllib.request.Request(
+              "http://127.0.0.1:8000/v1/org/request",
+              data=body,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=20) as response:
+              payload = json.loads(response.read().decode("utf-8"))
+          if not payload.get("request_id") or not payload.get("workers"):
+              raise SystemExit("org request smoke check failed")
+          PY
+
+      - name: Print Docker diagnostics on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail=160
+
+      - name: Stop local stack
+        if: always()
+        run: docker compose down -v
