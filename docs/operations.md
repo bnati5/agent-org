@@ -63,6 +63,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-c
 
 The smoke test verifies WSL2 can reach `org-control`, then imports the installed WSL2 plugin if present. It skips cleanly when the plugin is not installed.
 
+## Phase 0D live ops verification
+
+Generate or mirror the protected token:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-org-control-token.ps1 -MirrorToHermes
+docker compose up -d --build
+```
+
+Run live-ops verification:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\harden-hermes-agentorg-config.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1
+```
+
+Require Telegram env keys and active Hermes gateway when doing live acceptance:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireTelegramEnv -RequireGatewayActive
+```
+
+See [phase0d-live-ops.md](phase0d-live-ops.md).
+
 ## Hermes gateway
 
 Run these inside WSL2:

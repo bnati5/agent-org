@@ -71,3 +71,12 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 - Split CI into Python/static checks and Docker smoke checks. This keeps failures easier to diagnose.
 - Check localhost-only published ports in CI so Compose cannot quietly widen exposure.
 - Private branch protection may require a paid GitHub plan. If unavailable, use process controls: no direct agent pushes to `main`, CI before merge, clear PR handoffs, and human-owned sensitive paths.
+
+## Phase 0D live ops findings accepted
+
+- Live ops verification must fail if `ORG_CONTROL_GATEWAY_TOKEN` is empty because `/v1` endpoints are open when no server token is configured.
+- Token values must never be printed. Compare local `.env` and WSL2 `~/.hermes/.env` by hash only.
+- Verify both unauthenticated rejection and authenticated success for protected `/v1` paths.
+- Treat WSL2, Hermes install, installed plugin, token mirroring, plugin parity, and audit visibility as required for Phase 0D local readiness.
+- Keep Telegram live acceptance local-only. Require numeric `TELEGRAM_ALLOWED_USERS` when the Telegram env gate is requested.
+- Do not treat the Hermes plugin hook as the only guardrail. Hermes gateway configuration must still restrict Telegram to the `agent-org-control` toolset.

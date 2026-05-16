@@ -4,7 +4,7 @@
 
 Allowed:
 
-- `user -> org_control`
+- `user or hermes -> org_control`
 - `org_control -> executive_manager`
 - `executive_manager -> department_manager`
 - `department_manager -> worker_agent`

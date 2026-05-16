@@ -20,6 +20,12 @@ def test_worker_to_manager_same_department_is_allowed():
     assert decision.allowed is True
 
 
+def test_hermes_can_send_request_to_org_control():
+    decision = evaluate_message(AgentMessageRequest(from_agent="hermes", to_agent="org_control", department="phase0"))
+
+    assert decision.allowed is True
+
+
 def test_manager_to_manager_through_org_control_is_allowed():
     decision = evaluate_message(
         AgentMessageRequest(
