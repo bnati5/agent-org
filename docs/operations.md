@@ -82,6 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps
 Require Telegram env keys and active Hermes gateway when doing live acceptance:
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-hermes-telegram-env.ps1 -RunVerification
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireTelegramEnv -RequireGatewayActive
 ```
 

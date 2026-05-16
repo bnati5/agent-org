@@ -49,7 +49,13 @@ After rotation, restart Hermes gateway.
 
 ## Configure Telegram Secrets
 
-Edit WSL2 `~/.hermes/.env`. Do not commit or paste this file.
+Use the local helper from PowerShell. It prompts inside WSL2 with hidden input, validates numeric allowed user IDs, writes WSL2 `~/.hermes/.env`, and never prints credential values.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-hermes-telegram-env.ps1 -RunVerification
+```
+
+Manual fallback: edit WSL2 `~/.hermes/.env`. Do not commit or paste this file.
 
 ```text
 AGENT_ORG_CONTROL_URL=http://127.0.0.1:8000
