@@ -1,39 +1,149 @@
-# Phase 0C Hermes And Telegram Prep
+# Phase 0C Hermes And Telegram
 
-Phase 0C starts only after Phase 0B verification is green.
+Phase 0C connects Telegram to `org-control` through Hermes without making Hermes a second policy engine.
 
-## Target integration
+## Target Path
 
 ```text
 Telegram
   -> Hermes gateway
-  -> org-control
+  -> agent-org-control Hermes plugin
+  -> org-control /v1/org/request
   -> supervisor
   -> LiteLLM
 ```
 
+Only `/org <request>` is the controlled Telegram path. Free-form Hermes chat is not the organization control plane.
+
 ## Preconditions
 
-- `.\scripts\verify.ps1` passes.
-- `org-control` is reachable at `http://127.0.0.1:8000`.
-- LiteLLM exposes `agentorg-default`, `agentorg-reason`, and `agentorg-code`.
+- `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1` passes.
+- Docker services are healthy and bound to `127.0.0.1`.
+- `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env` before live Hermes use.
+- WSL2 can reach `http://127.0.0.1:8000`.
+- Telegram bot token and numeric Telegram user ID are available locally.
 - No cloud provider keys are configured.
-- Telegram bot token and allowed Telegram user ID are available but not committed.
 
-## Planned steps
+## Configure org-control Token
 
-1. Install or verify Hermes in WSL2.
-2. Configure Hermes to call `org-control`, not raw model providers.
-3. Configure Telegram gateway with one allowed user.
-4. Send a Telegram request through Hermes to `POST /v1/org/request`.
-5. Verify audit records and policy decisions.
+Create or update `.env` from PowerShell without committing it:
 
-## Explicit non-goals
+```powershell
+cd C:\Projects\agent-org
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+$tokenBytes = [byte[]]::new(32)
+$rng = [Security.Cryptography.RNGCryptoServiceProvider]::new()
+try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+$token = [Convert]::ToBase64String($tokenBytes)
+$content = Get-Content .env
+if ($content -match '^ORG_CONTROL_GATEWAY_TOKEN=') {
+  $content = $content -replace '^ORG_CONTROL_GATEWAY_TOKEN=.*', "ORG_CONTROL_GATEWAY_TOKEN=$token"
+} else {
+  $content += "ORG_CONTROL_GATEWAY_TOKEN=$token"
+}
+Set-Content -Path .env -Value $content
+docker compose up -d --build
+```
 
-- No Langfuse.
-- No Vikunja.
-- No n8n.
-- No public exposure.
-- No cloud models.
-- No MCP execution.
-- No money actions.
+Keep the generated value private. Do not paste it into chat or commit it.
+
+## Install Hermes In WSL2
+
+Hermes should run in WSL2 on this workstation.
+
+```powershell
+wsl
+```
+
+Inside WSL2:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
+source ~/.bashrc
+hermes doctor
+```
+
+Configure Hermes with a local provider only. Use LiteLLM at `http://127.0.0.1:4000/v1` or Ollama at `http://127.0.0.1:11434/v1`.
+
+## Configure Hermes Secrets
+
+In WSL2, edit `~/.hermes/.env` locally. Do not store this file in git.
+
+```text
+AGENT_ORG_CONTROL_URL=http://127.0.0.1:8000
+AGENT_ORG_CONTROL_TOKEN=<same value as ORG_CONTROL_GATEWAY_TOKEN>
+AGENT_ORG_CONTROL_DEPARTMENT=phase0
+AGENT_ORG_CONTROL_SOURCE=hermes_telegram
+TELEGRAM_BOT_TOKEN=<from BotFather>
+TELEGRAM_ALLOWED_USERS=<numeric Telegram user id>
+```
+
+Use numeric Telegram IDs only. Do not rely on Telegram usernames.
+
+## Install The Plugin
+
+From PowerShell:
+
+```powershell
+cd C:\Projects\agent-org
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin.ps1
+```
+
+The repo source remains authoritative. The script copies it to WSL2 under `~/.hermes/plugins/agent-org-control` and enables the plugin if Hermes is installed.
+
+## Start Telegram Gateway
+
+Inside WSL2:
+
+```bash
+hermes gateway setup
+hermes gateway
+```
+
+For an always-on local setup after the foreground gateway works:
+
+```bash
+hermes gateway install
+hermes gateway start
+hermes gateway status
+```
+
+Use polling mode. Do not configure Telegram webhooks or public HTTPS in Phase 0C.
+
+## Smoke Test
+
+From PowerShell:
+
+```powershell
+cd C:\Projects\agent-org
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-control.ps1
+```
+
+From Telegram, send:
+
+```text
+/org run phase 0c smoke test
+```
+
+Expected response:
+
+- Includes `request_id`.
+- Includes manager and worker summaries.
+- Does not include handoff IDs.
+- Does not include tokens or secrets.
+
+Then verify audit from PowerShell, using the gateway token if one is set:
+
+```powershell
+$headers = @{ "X-Agent-Org-Token" = "<gateway token>" }
+Invoke-RestMethod -Headers $headers -Uri "http://127.0.0.1:8000/v1/audit/<request_id>"
+```
+
+## Guardrails
+
+- `/health` and `/ready` stay open.
+- Protected `/v1` endpoints require `X-Agent-Org-Token` when configured.
+- The Hermes plugin redacts handoffs from Telegram responses.
+- The Hermes plugin blocks non-`agentorg_request` tool calls in Telegram contexts.
+- Compose ports stay loopback-only.
+- No Langfuse, Vikunja, n8n, MCP execution, OpenHands, cloud providers, or money actions.

@@ -28,9 +28,36 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 
 ## Deferred integrations
 
-- Hermes and Telegram become the human chat entry later.
 - Langfuse becomes tracing later.
 - Vikunja becomes the human review queue later.
 - n8n becomes the workflow and connector harness later.
 - MCP is allowlisted and sandboxed later.
 - OpenHands becomes a coding-worker sandbox later.
+
+## Phase 0C Hermes research
+
+- Hermes should run in WSL2 on this workstation. Native Windows support exists but is less battle-tested.
+- Hermes was not installed in WSL2 during the research gate.
+- `http://127.0.0.1:8000/health` was reachable from WSL2 during the research gate.
+- A normal Hermes user plugin is the right integration surface. Use `plugin.yaml` plus Python code under `~/.hermes/plugins/agent-org-control`.
+- `ctx.register_command("org", handler=...)` gives a controlled slash command path that works in CLI and gateway sessions.
+- `ctx.register_tool(...)` is a secondary tool path. It must not be the only way Telegram reaches `org-control`.
+- `pre_tool_call` can block unsafe tool calls with an action of `block`.
+- Telegram allowlisting must use numeric user IDs through `TELEGRAM_ALLOWED_USERS`.
+- Hermes Telegram toolsets are broad by default, including terminal access, so Phase 0C must block non-org tools.
+
+## Phase 0C security findings accepted
+
+- Add optional `ORG_CONTROL_GATEWAY_TOKEN` and require `X-Agent-Org-Token` on protected `/v1` endpoints when configured.
+- Protect `/v1/org/policy/evaluate` and `/v1/audit/{request_id}`.
+- Redact audit metadata recursively inside `AuditLogger`, not only at route call sites.
+- Do not return handoff IDs to Telegram.
+- Extend tracked secret scanning for Telegram bot token and bearer-token patterns.
+- Keep Compose loopback-only and do not loosen WSL2 networking.
+
+## Phase 0C architecture findings accepted
+
+- The repo copy of the Hermes plugin is authoritative. WSL2 receives an installed runtime copy only.
+- `org-control` remains the sole policy and audit authority.
+- Hermes is transport plus the `/org` command adapter. It is not a supervisor.
+- Do not add a separate Telegram bot, bridge service, Langfuse, Vikunja, n8n, MCP execution, OpenHands, cloud models, or databases in Phase 0C.

@@ -156,6 +156,7 @@ def test_audit_log_redacts_secrets_and_rotates_daily(tmp_path):
         allowed=True,
         reason="ok",
         message_summary="token=secret-value",
+        metadata={"nested": {"api_key": "api_key=metadata-secret"}},
     )
     logger.write(record)
 
@@ -164,6 +165,8 @@ def test_audit_log_redacts_secrets_and_rotates_daily(tmp_path):
     assert len(records) == 1
     assert "secret-value" not in records[0].message_summary
     assert "[redacted]" in records[0].message_summary
+    assert "metadata-secret" not in str(records[0].metadata)
+    assert "[redacted]" in str(records[0].metadata)
 
 
 def test_agent_message_endpoint_blocks_privileged_sender_impersonation(tmp_path):

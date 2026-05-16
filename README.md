@@ -10,10 +10,11 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Daily JSONL audit logs.
 - LiteLLM as the model gateway.
 - Offline stub model behavior for tests.
+- Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
 
 ## What does not run yet
 
-Hermes, Telegram, Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. They are not active services in Phase 0 Connect.
+Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. Hermes and Telegram are prepared in Phase 0C, but they are not active by default without local WSL2 setup and private tokens.
 
 ## Verified baseline
 
@@ -34,6 +35,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
 This checks tests, tracked-file safety, Docker Compose, localhost port binding, service readiness, and API smoke behavior.
+
+If `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env`, protected `/v1` smoke calls use it through the `X-Agent-Org-Token` header.
 
 ## Setup
 
@@ -56,7 +59,7 @@ Then test:
 
 ```powershell
 curl http://127.0.0.1:8000/health
-curl http://127.0.0.1:8000/v1/models
+curl -H "X-Agent-Org-Token: <token-if-configured>" http://127.0.0.1:8000/v1/models
 ```
 
 ## Docker
@@ -72,17 +75,32 @@ docker compose up -d --build
 
 `.env.example` is a safe template. `.env` is required for Docker runtime and must not be committed.
 
+For Phase 0C, set `ORG_CONTROL_GATEWAY_TOKEN` in `.env` before using Hermes. Keep the same value in WSL2 `~/.hermes/.env` as `AGENT_ORG_CONTROL_TOKEN`.
+
 All exposed ports bind to `127.0.0.1`.
 
-## Next integration
+## Hermes And Telegram
 
-Phase 0C connects Hermes and Telegram only after `.\scripts\verify.ps1` is green. See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
+Phase 0C connects Hermes and Telegram through a repo-owned Hermes plugin. Install the plugin into WSL2 with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin.ps1
+```
+
+Run the optional smoke check with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-control.ps1
+```
+
+See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
 
 ## Example request
 
 ```powershell
 Invoke-RestMethod -Method Post `
   -Uri http://127.0.0.1:8000/v1/org/request `
+  -Headers @{ "X-Agent-Org-Token" = "<token-if-configured>" } `
   -ContentType application/json `
   -Body '{"message":"Research a simple local agent control plan and produce implementation steps.","department":"phase0"}'
 ```

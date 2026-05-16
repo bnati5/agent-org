@@ -17,6 +17,7 @@ class Settings:
     code_model: str = "agentorg-code"
     litellm_base_url: str = "http://127.0.0.1:4000/v1"
     litellm_api_key: str = "local-dev-placeholder"
+    org_control_gateway_token: str = ""
     audit_dir: Path = Path("runtime/audit")
     audit_retention_days: int = 30
 
@@ -39,6 +40,7 @@ def get_settings() -> Settings:
         code_model=os.getenv("ORG_CONTROL_CODE_MODEL", "agentorg-code"),
         litellm_base_url=os.getenv("LITELLM_BASE_URL", "http://127.0.0.1:4000/v1"),
         litellm_api_key=os.getenv("LITELLM_API_KEY", "local-dev-placeholder"),
+        org_control_gateway_token=os.getenv("ORG_CONTROL_GATEWAY_TOKEN", ""),
         audit_dir=Path(os.getenv("AUDIT_DIR", "runtime/audit")),
         audit_retention_days=_int_env("AUDIT_RETENTION_DAYS", 30),
     )

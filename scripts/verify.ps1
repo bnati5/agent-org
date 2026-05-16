@@ -17,6 +17,18 @@ function Fail {
     throw $Message
 }
 
+function Get-DotEnvValue {
+    param([string]$Name)
+    if (-not (Test-Path ".env")) {
+        return ""
+    }
+    $line = Get-Content ".env" | Where-Object { $_ -like "$Name=*" } | Select-Object -First 1
+    if (-not $line) {
+        return ""
+    }
+    return ($line -replace "^$Name=", "").Trim()
+}
+
 Invoke-Step "Python tests" {
     Push-Location "services/org-control"
     try {
@@ -39,13 +51,13 @@ Invoke-Step "No em dash scan" {
     }
 }
 
-Invoke-Step "Tracked secret scan" {
-    $tracked = git ls-files
-    if ($tracked -contains ".env") {
+Invoke-Step "Git file secret scan" {
+    $gitFiles = git ls-files --cached --others --exclude-standard
+    if ($gitFiles -contains ".env") {
         Fail ".env is tracked, remove it from git"
     }
-    $secretRegex = "sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}"
-    foreach ($file in $tracked) {
+    $secretRegex = "sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|\b\d{6,}:[A-Za-z0-9_\-]{30,}\b|(?i:bearer\s+[A-Za-z0-9._\-]{30,})"
+    foreach ($file in $gitFiles) {
         $fullPath = Join-Path $RepoRoot $file
         if (-not (Test-Path $fullPath)) {
             continue
@@ -102,12 +114,18 @@ Invoke-Step "Container health and port bindings" {
 }
 
 Invoke-Step "API smoke tests" {
+    $gatewayToken = Get-DotEnvValue "ORG_CONTROL_GATEWAY_TOKEN"
+    $headers = @{}
+    if ($gatewayToken) {
+        $headers["X-Agent-Org-Token"] = $gatewayToken
+    }
+
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 5
     if ($health.status -ne "ok") {
         Fail "Health check failed"
     }
 
-    $models = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/models" -TimeoutSec 5
+    $models = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/models" -Headers $headers -TimeoutSec 5
     $modelIds = @($models | ForEach-Object { $_.id })
     foreach ($expected in @("agentorg-default", "agentorg-reason", "agentorg-code")) {
         if ($modelIds -notcontains $expected) {
@@ -119,10 +137,28 @@ Invoke-Step "API smoke tests" {
         message = "Research constraints and plan implementation steps."
         department = "phase0"
     } | ConvertTo-Json
-    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/org/request" -ContentType "application/json" -Body $body -TimeoutSec 15
+    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/org/request" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15
     if (-not $response.request_id -or @($response.workers).Count -lt 1) {
         Fail "Org request smoke test failed"
     }
+}
+
+Invoke-Step "Phase 0C Hermes status" {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        Write-Host "WSL2 not available, skipping Hermes status"
+        return
+    }
+
+    wsl.exe bash -lc "command -v hermes >/dev/null 2>&1"
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Hermes is installed in WSL2"
+    }
+    else {
+        Write-Host "Hermes is not installed in WSL2, skipping live Hermes checks"
+    }
+
+    $pluginStatus = wsl.exe bash -lc 'test -f "$HOME/.hermes/plugins/agent-org-control/__init__.py" && echo present || echo missing'
+    Write-Host "agent-org-control WSL2 plugin: $($pluginStatus.Trim())"
 }
 
 Write-Host "Verification passed"

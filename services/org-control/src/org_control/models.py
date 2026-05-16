@@ -40,6 +40,7 @@ class OrgRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
     department: str = Field(default="general", min_length=1, max_length=128)
     requester: str = Field(default="user", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
 
 
 class HandoffInfo(BaseModel):

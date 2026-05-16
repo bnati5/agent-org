@@ -28,6 +28,13 @@ Phase 0 Connect proves the control plane shape only:
 
 Do not add Telegram, Hermes, Langfuse, Vikunja, n8n, MCP server execution, OpenHands, cloud keys, money actions, browser automation, or autonomous external writes in Phase 0 Connect.
 
+Phase 0C permits only the controlled Hermes and Telegram bridge:
+
+- Repo-tracked Hermes plugin source under `integrations/hermes/plugins/agent-org-control`.
+- WSL2 install and smoke scripts for that plugin.
+- Gateway token auth on protected `org-control` endpoints.
+- No separate Telegram bot, public webhook, cloud provider, MCP execution, or external side effect.
+
 ## Security defaults
 
 - Store only `.env.example`, never `.env`.
@@ -35,6 +42,7 @@ Do not add Telegram, Hermes, Langfuse, Vikunja, n8n, MCP server execution, OpenH
 - Do not store raw secrets, full prompts, API keys, tokens, or private files in audit logs.
 - Audit logs use daily rotation under `runtime/audit/audit-YYYY-MM-DD.jsonl`.
 - Audit retention is 30 days by default.
+- Protected `/v1` endpoints require `X-Agent-Org-Token` when `ORG_CONTROL_GATEWAY_TOKEN` is set.
 - Long-term memory writes are blocked unless approved.
 - Knowledge artifact writes from workers become draft proposals.
 

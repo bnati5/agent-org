@@ -1,0 +1,47 @@
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$PluginSource = Join-Path $RepoRoot "integrations\hermes\plugins\agent-org-control"
+
+function Convert-ToWslPath {
+    param([string]$WindowsPath)
+    $resolved = Resolve-Path $WindowsPath
+    $drive = $resolved.Path.Substring(0, 1).ToLowerInvariant()
+    $rest = $resolved.Path.Substring(2).Replace("\", "/")
+    return "/mnt/$drive$rest"
+}
+
+if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+    throw "wsl.exe is not available. Install or enable WSL2 before installing the Hermes plugin."
+}
+
+if (-not (Test-Path $PluginSource)) {
+    throw "Hermes plugin source not found at $PluginSource"
+}
+
+$WslPluginSource = Convert-ToWslPath $PluginSource
+
+$InstallCommand = @'
+set -euo pipefail
+src="$1"
+dest="$HOME/.hermes/plugins/agent-org-control"
+mkdir -p "$dest"
+cp -R "$src/." "$dest/"
+if command -v hermes >/dev/null 2>&1; then
+  hermes plugins enable agent-org-control >/dev/null
+  echo "Hermes plugin installed and enabled"
+else
+  echo "Hermes is not installed in WSL2. Install Hermes, then rerun this script to enable the plugin."
+fi
+echo "Set AGENT_ORG_CONTROL_URL and AGENT_ORG_CONTROL_TOKEN in ~/.hermes/.env before live Telegram use."
+'@
+
+$TempScript = New-TemporaryFile
+try {
+    Set-Content -Path $TempScript -Value $InstallCommand -Encoding ASCII
+    $WslScript = Convert-ToWslPath $TempScript
+    wsl.exe bash $WslScript $WslPluginSource
+}
+finally {
+    Remove-Item -LiteralPath $TempScript -Force -ErrorAction SilentlyContinue
+}

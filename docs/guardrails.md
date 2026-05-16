@@ -42,6 +42,22 @@ Phase 0 defaults to levels 1 and 2 only.
 - Retention is 30 days.
 - Raw secrets are never stored.
 - Message summaries are redacted and truncated.
+- Audit metadata is recursively redacted by `AuditLogger`.
+
+## Gateway authentication
+
+- `/health` and `/ready` are unauthenticated.
+- Protected `/v1` endpoints require `X-Agent-Org-Token` when `ORG_CONTROL_GATEWAY_TOKEN` is configured.
+- Token comparison uses constant-time comparison.
+- Telegram and Hermes tokens live in WSL2 `~/.hermes/.env`, not in git.
+
+## Hermes Telegram path
+
+- `/org <request>` is the controlled Telegram entrypoint.
+- Hermes forwards requests to `org-control`; it does not issue approvals.
+- Handoff IDs are not returned to Telegram.
+- Non-`agentorg_request` tool calls are blocked in Telegram contexts by the plugin hook.
+- Telegram access uses numeric `TELEGRAM_ALLOWED_USERS`.
 
 ## Future approval workflow
 

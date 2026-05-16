@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from secrets import compare_digest
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from org_control.audit import AuditLogger, summarize_message
 from org_control.config import Settings
@@ -77,6 +78,17 @@ def _privileged_sender_block(request: AgentMessageRequest) -> PolicyDecision:
 def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry) -> APIRouter:
     router = APIRouter()
 
+    def require_gateway_token(request: Request) -> None:
+        expected = settings.org_control_gateway_token.strip()
+        if not expected:
+            return
+        provided = request.headers.get("X-Agent-Org-Token", "")
+        if not provided or not compare_digest(provided, expected):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="valid org-control gateway token required",
+            )
+
     @router.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(status="ok", service=settings.app_name)
@@ -86,7 +98,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
         settings.audit_dir.mkdir(parents=True, exist_ok=True)
         return HealthResponse(status="ready", service=settings.app_name)
 
-    @router.get("/v1/models", response_model=list[ModelInfo])
+    @router.get("/v1/models", response_model=list[ModelInfo], dependencies=[Depends(require_gateway_token)])
     def models() -> list[ModelInfo]:
         return [
             ModelInfo(id=settings.default_model),
@@ -94,7 +106,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
             ModelInfo(id=settings.code_model),
         ]
 
-    @router.post("/v1/org/request", response_model=OrgResponse)
+    @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
     def org_request(request: OrgRequest) -> OrgResponse:
         request_id = str(uuid4())
         decision = evaluate_message(
@@ -118,6 +130,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
                 message_summary=summarize_message(request.message),
                 model_used=None,
                 trace_id=None,
+                metadata={"source": request.source},
             )
         )
         if not decision.allowed:
@@ -135,7 +148,11 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
         response.policy_decisions.insert(0, decision)
         return response
 
-    @router.post("/v1/org/policy/evaluate", response_model=PolicyEvaluationResponse)
+    @router.post(
+        "/v1/org/policy/evaluate",
+        response_model=PolicyEvaluationResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
     def policy_evaluate(request: AgentMessageRequest) -> PolicyEvaluationResponse:
         decision = _privileged_sender_block(request) if _is_privileged_sender(request.from_agent) else evaluate_message(request)
         return PolicyEvaluationResponse(
@@ -143,7 +160,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
             proposed_artifact_status=_proposed_artifact_status(request, decision.allowed),
         )
 
-    @router.post("/v1/org/agent-message", response_model=AgentMessageResponse)
+    @router.post("/v1/org/agent-message", response_model=AgentMessageResponse, dependencies=[Depends(require_gateway_token)])
     def agent_message(request: AgentMessageRequest) -> AgentMessageResponse:
         request_id = str(uuid4())
         decision = _public_agent_message_decision(request, handoffs)
@@ -170,7 +187,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
             proposed_artifact_status=proposed_status,
         )
 
-    @router.get("/v1/audit/{request_id}", response_model=AuditQueryResponse)
+    @router.get("/v1/audit/{request_id}", response_model=AuditQueryResponse, dependencies=[Depends(require_gateway_token)])
     def get_audit(request_id: str) -> AuditQueryResponse:
         return AuditQueryResponse(request_id=request_id, records=audit.get_records(request_id))
 

@@ -11,17 +11,35 @@ from org_control.models import AuditRecord
 
 SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]+"),
 ]
 
 
-def summarize_message(message: str, limit: int = 160) -> str:
+def redact_text(message: str) -> str:
     clean = " ".join(message.split())
     for pattern in SECRET_PATTERNS:
         clean = pattern.sub("[redacted]", clean)
+    return clean
+
+
+def summarize_message(message: str, limit: int = 160) -> str:
+    clean = redact_text(message)
     if len(clean) <= limit:
         return clean
     return f"{clean[: limit - 3]}..."
+
+
+def redact_value(value):
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [redact_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_value(item) for item in value)
+    if isinstance(value, dict):
+        return {redact_text(str(key)): redact_value(item) for key, item in value.items()}
+    return value
 
 
 class AuditLogger:
@@ -48,7 +66,18 @@ class AuditLogger:
                 path.unlink(missing_ok=True)
 
     def write(self, record: AuditRecord) -> AuditRecord:
-        safe_record = record.model_copy(update={"message_summary": summarize_message(record.message_summary)})
+        safe_record = record.model_copy(
+            update={
+                "from_agent": redact_text(record.from_agent),
+                "to_agent": redact_text(record.to_agent),
+                "department": redact_text(record.department),
+                "reason": redact_text(record.reason),
+                "message_summary": summarize_message(record.message_summary),
+                "model_used": redact_text(record.model_used) if record.model_used else None,
+                "trace_id": redact_text(record.trace_id) if record.trace_id else None,
+                "metadata": redact_value(record.metadata),
+            }
+        )
         self.audit_dir.mkdir(parents=True, exist_ok=True)
         self.prune_old(safe_record.timestamp)
         path = self._path_for(safe_record.timestamp)

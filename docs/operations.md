@@ -2,7 +2,7 @@
 
 ## Verify
 
-Run the full Phase 0B verification from the repo root:
+Run the full verification from the repo root:
 
 ```powershell
 cd C:\Projects\agent-org
@@ -15,7 +15,7 @@ If PowerShell blocks local scripts:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-The script runs tests, scans tracked files, validates Docker Compose, starts the stack, verifies loopback-only ports, and runs API smoke checks.
+The script runs tests, scans git-visible files, validates Docker Compose, starts the stack, verifies loopback-only ports, runs API smoke checks, and reports optional Hermes status.
 
 ## Start
 
@@ -54,6 +54,35 @@ curl http://127.0.0.1:4000/health/readiness
 
 This test skips cleanly if the configured Ollama model is not present.
 
+## Optional Hermes smoke test
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-control.ps1
+```
+
+The smoke test verifies WSL2 can reach `org-control`, then imports the installed WSL2 plugin if present. It skips cleanly when the plugin is not installed.
+
+## Hermes gateway
+
+Run these inside WSL2:
+
+```bash
+hermes gateway setup
+hermes gateway
+```
+
+After the foreground gateway works:
+
+```bash
+hermes gateway install
+hermes gateway start
+hermes gateway status
+journalctl --user -u hermes-gateway -f
+```
+
+Keep Telegram in polling mode for Phase 0C.
+
 ## Recovery
 
 If containers are unhealthy:
@@ -67,3 +96,12 @@ docker compose up -d --build
 ```
 
 If Docker Desktop is not responding, start Docker Desktop and rerun `.\scripts\verify.ps1`.
+
+If Hermes is unhealthy:
+
+```bash
+hermes gateway status
+journalctl --user -u hermes-gateway --tail=100
+hermes gateway stop
+hermes gateway start
+```
