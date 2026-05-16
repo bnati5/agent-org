@@ -1,5 +1,6 @@
 from org_control.models import AgentMessageRequest
 from org_control.policies import evaluate_message
+from org_control.handoffs import HandoffRegistry
 
 
 def test_worker_to_worker_direct_is_blocked():
@@ -73,3 +74,49 @@ def test_worker_write_knowledge_artifact_requires_draft_proposal():
     assert decision.allowed is False
     assert decision.required_approval_level == "manager"
     assert "draft" in decision.reason
+
+
+def test_handoff_registry_rejects_mismatched_handoff():
+    registry = HandoffRegistry()
+    handoff = registry.issue(
+        request_id="req-1",
+        from_agent="department_manager",
+        to_agent="research_worker",
+        department="phase0",
+    )
+
+    decision = registry.validate_and_consume(
+        AgentMessageRequest(
+            request_id="req-1",
+            handoff_id=handoff.handoff_id,
+            from_agent="department_manager",
+            to_agent="planning_worker",
+            department="phase0",
+        )
+    )
+
+    assert decision.allowed is False
+    assert "does not match" in decision.reason
+
+
+def test_handoff_registry_rejects_expired_handoff():
+    registry = HandoffRegistry(ttl_seconds=-1)
+    handoff = registry.issue(
+        request_id="req-1",
+        from_agent="department_manager",
+        to_agent="research_worker",
+        department="phase0",
+    )
+
+    decision = registry.validate_and_consume(
+        AgentMessageRequest(
+            request_id="req-1",
+            handoff_id=handoff.handoff_id,
+            from_agent="department_manager",
+            to_agent="research_worker",
+            department="phase0",
+        )
+    )
+
+    assert decision.allowed is False
+    assert "expired" in decision.reason

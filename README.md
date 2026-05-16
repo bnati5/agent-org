@@ -15,6 +15,26 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 
 Hermes, Telegram, Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. They are not active services in Phase 0 Connect.
 
+## Verified baseline
+
+The initial Phase 0 Connect baseline is committed as `67e292e`.
+
+## Hardening
+
+Run the full hardening verification from the repo root:
+
+```powershell
+.\scripts\verify.ps1
+```
+
+If PowerShell blocks local scripts on this machine, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
+```
+
+This checks tests, tracked-file safety, Docker Compose, localhost port binding, service readiness, and API smoke behavior.
+
 ## Setup
 
 ```powershell
@@ -45,13 +65,18 @@ Docker Desktop must be running first.
 
 ```powershell
 cd C:\Projects\agent-org
+copy .env.example .env
 docker compose config
 docker compose up -d --build
 ```
 
-Create `.env` from `.env.example` first, then replace placeholder values before using Docker beyond local smoke testing.
+`.env.example` is a safe template. `.env` is required for Docker runtime and must not be committed.
 
 All exposed ports bind to `127.0.0.1`.
+
+## Next integration
+
+Phase 0C connects Hermes and Telegram only after `.\scripts\verify.ps1` is green. See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
 
 ## Example request
 

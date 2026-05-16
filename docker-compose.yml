@@ -15,10 +15,17 @@ services:
     volumes:
       - ./runtime/audit:/app/runtime/audit
     depends_on:
-      - litellm
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   litellm:
-    image: ghcr.io/berriai/litellm:main-stable
+    image: ghcr.io/berriai/litellm@sha256:29252f25ed1b538d44f6b76ec97412c5537a180b39ede744b9f3e86ffdd278f5
     restart: unless-stopped
     env_file:
       - .env
@@ -29,3 +36,9 @@ services:
       - "127.0.0.1:4000:4000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/readiness', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s

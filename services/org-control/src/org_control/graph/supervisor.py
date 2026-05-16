@@ -8,16 +8,18 @@ from org_control.audit import AuditLogger, summarize_message
 from org_control.config import Settings
 from org_control.graph.agents import build_workers
 from org_control.graph.state import SupervisorState
+from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
 from org_control.models import AgentMessageRequest, AuditRecord, OrgResponse, PolicyDecision, WorkerResult
 from org_control.policies import evaluate_message
 
 
 class SupervisorRunner:
-    def __init__(self, settings: Settings, audit: AuditLogger, llm: LLMClient):
+    def __init__(self, settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry):
         self.settings = settings
         self.audit = audit
         self.llm = llm
+        self.handoffs = handoffs
         self.workers = build_workers(settings)
         self.app = self._build_graph()
 
@@ -29,6 +31,7 @@ class SupervisorRunner:
             "route": "supervisor",
             "visited_workers": [],
             "workers": [],
+            "handoffs": [],
             "policy_decisions": [],
             "final_response": "",
         }
@@ -39,6 +42,7 @@ class SupervisorRunner:
             manager="executive_manager",
             workers=result["workers"],
             policy_decisions=result["policy_decisions"],
+            handoffs=result["handoffs"],
         )
 
     def _build_graph(self):
@@ -136,6 +140,19 @@ class SupervisorRunner:
             )
         )
         state["policy_decisions"].extend([executive_decision, worker_decision])
+        executive_handoff = self.handoffs.issue(
+            request_id=state["request_id"],
+            from_agent="executive_manager",
+            to_agent="department_manager",
+            department=state["department"],
+        )
+        worker_handoff = self.handoffs.issue(
+            request_id=state["request_id"],
+            from_agent="department_manager",
+            to_agent=worker_name,
+            department=state["department"],
+        )
+        state["handoffs"].extend([executive_handoff, worker_handoff])
         self._write_audit(
             state=state,
             event_type="manager_handoff",
@@ -143,6 +160,7 @@ class SupervisorRunner:
             to_agent="department_manager",
             decision=executive_decision,
             message=f"Route request to department for {worker_name}",
+            metadata={"handoff_id": executive_handoff.handoff_id},
         )
         self._write_audit(
             state=state,
@@ -151,6 +169,7 @@ class SupervisorRunner:
             to_agent=worker_name,
             decision=worker_decision,
             message=f"Delegate request to {worker_name}",
+            metadata={"handoff_id": worker_handoff.handoff_id},
         )
 
     def _write_audit(
@@ -163,6 +182,7 @@ class SupervisorRunner:
         decision: PolicyDecision,
         message: str,
         model_used: str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> None:
         self.audit.write(
             AuditRecord(
@@ -177,6 +197,7 @@ class SupervisorRunner:
                 message_summary=summarize_message(message),
                 model_used=model_used,
                 trace_id=None,
+                metadata=metadata or {},
             )
         )
 

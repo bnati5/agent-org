@@ -30,6 +30,14 @@ docker compose up -d --build
 
 Replace placeholder values in `.env` before using Docker beyond local smoke testing.
 
+## Verify
+
+```powershell
+.\scripts\verify.ps1
+```
+
+See `docs/operations.md` for logs, recovery, and optional live Ollama checks.
+
 ## Expected result
 
 - `/health` returns `ok`.

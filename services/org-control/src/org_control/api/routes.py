@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from org_control.audit import AuditLogger, summarize_message
 from org_control.config import Settings
 from org_control.graph.supervisor import SupervisorRunner
+from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
 from org_control.models import (
     AgentMessageRequest,
@@ -18,11 +19,46 @@ from org_control.models import (
     ModelInfo,
     OrgRequest,
     OrgResponse,
+    PolicyDecision,
+    PolicyEvaluationResponse,
 )
 from org_control.policies import evaluate_message
 
 
-def _public_agent_message_decision(request: AgentMessageRequest):
+def _is_privileged_sender(agent: str) -> bool:
+    return agent.endswith("_manager") or agent in {
+        "executive_manager",
+        "department_manager",
+        "manager_agent",
+        "org_control",
+    }
+
+
+def _proposed_artifact_status(request: AgentMessageRequest, allowed: bool) -> str | None:
+    if request.action_type == "knowledge_write" and not allowed:
+        return "draft"
+    return None
+
+
+def _public_agent_message_decision(request: AgentMessageRequest, handoffs: HandoffRegistry) -> PolicyDecision:
+    if _is_privileged_sender(request.from_agent):
+        return handoffs.validate_and_consume(request)
+    return evaluate_message(request)
+
+
+def _policy_event_type(decision: PolicyDecision, default_event: str):
+    if not decision.allowed:
+        return "policy_block"
+    return default_event
+
+
+def _request_block_event_type(decision: PolicyDecision):
+    if not decision.allowed:
+        return "policy_block"
+    return "request_received"
+
+
+def _privileged_sender_block(request: AgentMessageRequest) -> PolicyDecision:
     privileged_from_agent = request.from_agent.endswith("_manager") or request.from_agent in {
         "executive_manager",
         "department_manager",
@@ -30,8 +66,6 @@ def _public_agent_message_decision(request: AgentMessageRequest):
         "org_control",
     }
     if privileged_from_agent:
-        from org_control.models import PolicyDecision
-
         return PolicyDecision(
             allowed=False,
             reason="public agent-message endpoint cannot assert privileged sender identity",
@@ -40,12 +74,17 @@ def _public_agent_message_decision(request: AgentMessageRequest):
     return evaluate_message(request)
 
 
-def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient) -> APIRouter:
+def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry) -> APIRouter:
     router = APIRouter()
 
     @router.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(status="ok", service=settings.app_name)
+
+    @router.get("/ready", response_model=HealthResponse)
+    def ready() -> HealthResponse:
+        settings.audit_dir.mkdir(parents=True, exist_ok=True)
+        return HealthResponse(status="ready", service=settings.app_name)
 
     @router.get("/v1/models", response_model=list[ModelInfo])
     def models() -> list[ModelInfo]:
@@ -70,7 +109,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient) -> API
             AuditRecord(
                 request_id=request_id,
                 timestamp=datetime.now(UTC),
-                event_type="request_received",
+                event_type=_request_block_event_type(decision),
                 from_agent=request.requester,
                 to_agent="org_control",
                 department=request.department,
@@ -88,25 +127,32 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient) -> API
                 manager="org_control",
                 workers=[],
                 policy_decisions=[decision],
+                handoffs=[],
             )
 
-        runner = SupervisorRunner(settings=settings, audit=audit, llm=llm)
+        runner = SupervisorRunner(settings=settings, audit=audit, llm=llm, handoffs=handoffs)
         response = runner.run(request_id=request_id, message=request.message, department=request.department)
         response.policy_decisions.insert(0, decision)
         return response
 
+    @router.post("/v1/org/policy/evaluate", response_model=PolicyEvaluationResponse)
+    def policy_evaluate(request: AgentMessageRequest) -> PolicyEvaluationResponse:
+        decision = _privileged_sender_block(request) if _is_privileged_sender(request.from_agent) else evaluate_message(request)
+        return PolicyEvaluationResponse(
+            decision=decision,
+            proposed_artifact_status=_proposed_artifact_status(request, decision.allowed),
+        )
+
     @router.post("/v1/org/agent-message", response_model=AgentMessageResponse)
     def agent_message(request: AgentMessageRequest) -> AgentMessageResponse:
         request_id = str(uuid4())
-        decision = _public_agent_message_decision(request)
-        proposed_status = None
-        if request.action_type == "knowledge_write" and not decision.allowed:
-            proposed_status = "draft"
+        decision = _public_agent_message_decision(request, handoffs)
+        proposed_status = _proposed_artifact_status(request, decision.allowed)
         audit.write(
             AuditRecord(
                 request_id=request_id,
                 timestamp=datetime.now(UTC),
-                event_type=request.action_type or "agent_message",
+                event_type=_policy_event_type(decision, "agent_message"),
                 from_agent=request.from_agent,
                 to_agent=request.to_agent,
                 department=request.department,

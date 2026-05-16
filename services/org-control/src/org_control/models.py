@@ -7,6 +7,16 @@ from pydantic import BaseModel, Field
 
 
 ApprovalLevel = Literal["org_control", "manager", "human"]
+AuditEventType = Literal[
+    "request_received",
+    "manager_handoff",
+    "worker_handoff",
+    "worker_return",
+    "policy_block",
+    "policy_evaluation",
+    "agent_message",
+    "system_health",
+]
 
 
 class PolicyDecision(BaseModel):
@@ -32,6 +42,16 @@ class OrgRequest(BaseModel):
     requester: str = Field(default="user", min_length=1, max_length=128)
 
 
+class HandoffInfo(BaseModel):
+    request_id: str
+    handoff_id: str
+    from_agent: str
+    to_agent: str
+    department: str
+    expires_at: datetime
+    used: bool = False
+
+
 class WorkerResult(BaseModel):
     agent: str
     content: str
@@ -44,9 +64,12 @@ class OrgResponse(BaseModel):
     manager: str
     workers: list[WorkerResult]
     policy_decisions: list[PolicyDecision]
+    handoffs: list[HandoffInfo] = Field(default_factory=list)
 
 
 class AgentMessageRequest(BaseModel):
+    request_id: str | None = Field(default=None, max_length=128)
+    handoff_id: str | None = Field(default=None, max_length=128)
     from_agent: str = Field(min_length=1, max_length=128)
     to_agent: str = Field(min_length=1, max_length=128)
     department: str = Field(default="general", min_length=1, max_length=128)
@@ -62,10 +85,15 @@ class AgentMessageResponse(BaseModel):
     proposed_artifact_status: str | None = None
 
 
+class PolicyEvaluationResponse(BaseModel):
+    decision: PolicyDecision
+    proposed_artifact_status: str | None = None
+
+
 class AuditRecord(BaseModel):
     request_id: str
     timestamp: datetime
-    event_type: str
+    event_type: AuditEventType
     from_agent: str
     to_agent: str
     department: str
