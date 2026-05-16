@@ -87,7 +87,9 @@ The guard uses two checks in sequence:
 
 **Why both checks are needed:** The existing PRs in this repo were merged using squash or rebase strategy, so `git log --merges` alone would cause the guard to fail for all future legitimate PRs. The GitHub API tracks PR associations for squash and rebase merges and is used as the fallback for each pushed non-merge commit.
 
-**Limitation:** If GitHub's association API is unavailable or returns an empty result for a legitimate squash-merged PR (for example, due to rate limiting or a network error), the guard will fail. This is a false positive. In that case, re-run the failing job. If it continues to fail for a commit known to come from a PR, investigate with:
+The API association can lag for a few seconds immediately after a squash merge. The guard retries the association lookup for up to two minutes before failing.
+
+**Limitation:** If GitHub's association API is unavailable or returns an empty result for a legitimate squash-merged PR after retries (for example, due to rate limiting or a network error), the guard will fail. This is a false positive. In that case, re-run the failing job. If it continues to fail for a commit known to come from a PR, investigate with:
 
 ```bash
 gh api repos/bnati5/agent-org/commits/<sha>/pulls
