@@ -70,6 +70,31 @@ Target settings for `main`:
 
 Private branch protection may require a paid GitHub plan. If GitHub refuses branch protection on this private repo, use the process controls in `docs/github-ops.md`: feature branches, PR handoffs, CI before merge, and `CODEOWNERS` for sensitive paths.
 
+## CI Offline-Safe Constraint
+
+CI runs only offline-safe checks. `verify-live-ops.ps1` is explicitly excluded because it requires a local WSL2 environment, an active Hermes install, Docker secrets, and a live gateway token. Running it in CI would require committing secrets and would fail without a Telegram-ready workstation.
+
+The CI header comment in `.github/workflows/ci.yml` states this constraint explicitly. Do not add any step that calls `verify-live-ops.ps1`, `smoke-hermes-org-control.ps1`, or any live Telegram or Hermes command to a CI job.
+
+## PR Merge Guard
+
+The `pr-merge-guard` CI job catches direct pushes to `main` that bypass the pull request workflow. It runs only on `push` events to `main` (not on pull requests or workflow dispatches). It checks every commit listed in the push event payload, not just the final `HEAD` commit.
+
+The guard uses two checks in sequence:
+
+1. `git log --merges` - detects regular merge commits with two parents. This is the approach specified in the project requirements.
+2. GitHub API (`/commits/{sha}/pulls`) - handles squash and rebase merges, where `git log --merges` produces no output because the merged commit has a single parent.
+
+**Why both checks are needed:** The existing PRs in this repo were merged using squash or rebase strategy, so `git log --merges` alone would cause the guard to fail for all future legitimate PRs. The GitHub API tracks PR associations for squash and rebase merges and is used as the fallback for each pushed non-merge commit.
+
+**Limitation:** If GitHub's association API is unavailable or returns an empty result for a legitimate squash-merged PR (for example, due to rate limiting or a network error), the guard will fail. This is a false positive. In that case, re-run the failing job. If it continues to fail for a commit known to come from a PR, investigate with:
+
+```bash
+gh api repos/bnati5/agent-org/commits/<sha>/pulls
+```
+
+**If the guard fails for a direct push:** That is the intended behavior. Open a pull request, get CI green, and merge through GitHub. Do not bypass the guard.
+
 ## Related Docs
 
 - `docs/agent-handoff.md`

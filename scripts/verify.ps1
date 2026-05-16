@@ -59,7 +59,7 @@ Invoke-Step "Git file secret scan" {
     $secretRegex = "sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|\b\d{6,}:[A-Za-z0-9_\-]{30,}\b|(?i:bearer\s+[A-Za-z0-9._\-]{30,})"
     foreach ($file in $gitFiles) {
         $fullPath = Join-Path $RepoRoot $file
-        if (-not (Test-Path $fullPath)) {
+        if (-not (Test-Path $fullPath -PathType Leaf)) {
             continue
         }
         $text = Get-Content -Raw -Path $fullPath

@@ -1,5 +1,10 @@
 name: CI
 
+# CI runs only offline-safe checks. It does not invoke verify-live-ops.ps1,
+# which requires a local WSL2 environment, Hermes, Docker secrets, and an
+# active gateway token. Live-ops verification is a local operator step only.
+# See docs/phase0d-live-ops.md for the manual live-ops verification procedure.
+
 on:
   pull_request:
     branches:
@@ -174,3 +179,67 @@ jobs:
       - name: Stop local stack
         if: always()
         run: docker compose down -v
+
+  pr-merge-guard:
+    name: pr merge guard
+    # This job runs only on direct pushes to main, not on pull requests.
+    # It fails if any pushed commit has no merge parent and no associated
+    # pull request, catching direct pushes that bypass the PR workflow.
+    # This is a process control compensating for absent branch protection
+    # on private free-plan repos. See docs/github-workflow.md for details.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Verify pushed commits were merged via pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t pushed_commits < <(python - <<'PY'
+          import json
+          import os
+
+          with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as event_file:
+              event = json.load(event_file)
+
+          commits = [commit["id"] for commit in event.get("commits", []) if commit.get("id")]
+          if not commits and event.get("after"):
+              commits = [event["after"]]
+
+          for commit in commits:
+              print(commit)
+          PY
+          )
+
+          if [ "${#pushed_commits[@]}" -eq 0 ]; then
+            echo "No pushed commits found in event payload."
+            exit 1
+          fi
+
+          for sha in "${pushed_commits[@]}"; do
+            parent_line=$(git rev-list --parents -n 1 "$sha")
+            parent_count=$(( $(wc -w <<< "$parent_line") - 1 ))
+            if [ "$parent_count" -ge 2 ]; then
+              echo "OK: commit $sha is a regular merge commit"
+              continue
+            fi
+
+            # For squash or rebase merges, GitHub tracks the PR association
+            # even without a merge parent, so use the API as the authority.
+            prs=$(gh api "repos/${{ github.repository }}/commits/$sha/pulls" \
+              --jq '.[].number' 2>/dev/null || echo "")
+            if [ -z "$prs" ]; then
+              echo "No pull request found for commit $sha."
+              echo "All commits pushed to main must come from merged pull requests."
+              exit 1
+            fi
+            echo "OK: commit $sha merged via PR(s): $prs"
+          done
