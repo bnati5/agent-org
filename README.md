@@ -131,6 +131,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps
 For live Telegram acceptance, add `TELEGRAM_BOT_TOKEN` and numeric `TELEGRAM_ALLOWED_USERS` to WSL2 `~/.hermes/.env`, start Hermes gateway, then run:
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-hermes-telegram-env.ps1 -RunVerification
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireTelegramEnv -RequireGatewayActive
 ```
 
