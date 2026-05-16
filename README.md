@@ -110,6 +110,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-c
 
 See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
 
+## Live Ops Closure
+
+Phase 0D proves the local operation path with protected `org-control`, WSL2 Hermes, plugin parity, audit visibility, and restart recovery.
+
+Prepare the protected token and mirror it into WSL2:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-org-control-token.ps1 -MirrorToHermes
+docker compose up -d --build
+```
+
+Run live-ops verification:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\harden-hermes-agentorg-config.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1
+```
+
+For live Telegram acceptance, add `TELEGRAM_BOT_TOKEN` and numeric `TELEGRAM_ALLOWED_USERS` to WSL2 `~/.hermes/.env`, start Hermes gateway, then run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireTelegramEnv -RequireGatewayActive
+```
+
+See [docs/phase0d-live-ops.md](docs/phase0d-live-ops.md).
+
 ## Example request
 
 ```powershell

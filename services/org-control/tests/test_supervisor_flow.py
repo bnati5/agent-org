@@ -40,6 +40,27 @@ def test_org_request_returns_request_id_and_final_response(tmp_path):
     }
 
 
+def test_hermes_org_request_runs_supervisor(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/org/request",
+        json={
+            "message": "Run the Hermes live path.",
+            "department": "phase0",
+            "requester": "hermes",
+            "source": "hermes_telegram",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["request_id"]
+    assert {worker["agent"] for worker in body["workers"]} == {"research_worker", "planning_worker"}
+    assert body["policy_decisions"][0]["allowed"] is True
+
+
 def test_agent_message_knowledge_write_returns_draft(tmp_path):
     app = create_app(Settings(audit_dir=tmp_path))
     client = TestClient(app)

@@ -79,8 +79,8 @@ def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
             required_approval_level="manager",
         )
 
-    if request.from_agent == "user" and request.to_agent == "org_control":
-        return PolicyDecision(allowed=True, reason="user can send requests to org_control")
+    if request.from_agent in {"user", "hermes"} and request.to_agent == "org_control":
+        return PolicyDecision(allowed=True, reason="authorized requester can send requests to org_control")
     if request.from_agent == "org_control" and request.to_agent == "executive_manager":
         return PolicyDecision(allowed=True, reason="org_control can invoke executive manager")
     if request.from_agent == "executive_manager" and request.to_agent == "department_manager":
