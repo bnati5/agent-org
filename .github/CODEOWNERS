@@ -1,0 +1,13 @@
+* @bnati5
+
+AGENTS.md @bnati5
+.github/** @bnati5
+docker-compose.yml @bnati5
+infra/** @bnati5
+scripts/** @bnati5
+integrations/hermes/** @bnati5
+services/org-control/src/org_control/api/** @bnati5
+services/org-control/src/org_control/audit.py @bnati5
+services/org-control/src/org_control/config.py @bnati5
+services/org-control/src/org_control/handoffs.py @bnati5
+services/org-control/src/org_control/policies.py @bnati5

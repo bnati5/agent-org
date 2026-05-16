@@ -1,0 +1,45 @@
+name: Task
+description: Track implementation work that is not already covered by a pull request.
+title: "Task: "
+labels:
+  - task
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: State the exact outcome this task should produce.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: List what is in scope and what is explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: List commands, API checks, or GitHub Actions checks that prove the task works.
+      value: |
+        - [ ] `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1`
+        - [ ] GitHub Actions CI passes
+    validations:
+      required: true
+  - type: textarea
+    id: handoff
+    attributes:
+      label: Agent Handoff
+      description: Fill this in when another agent may continue.
+      value: |
+        Current status:
+
+        Next action:
+
+        Known blockers:
+
+        Files touched:
+    validations:
+      required: false

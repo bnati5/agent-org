@@ -49,3 +49,14 @@ Phase 0C permits only the controlled Hermes and Telegram bridge:
 ## Review discipline
 
 Before major implementation work, run focused research, security, and architecture review. Record useful findings in `docs/research-notes.md`.
+
+## GitHub workflow
+
+- Work from a feature branch, not directly on `main`.
+- Open a pull request for every non-trivial change.
+- Keep PR descriptions specific enough that another agent can continue the work.
+- Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1` before pushing when Docker is available.
+- If GitHub Actions fails, inspect logs with `gh run view --log`, patch the smallest issue, and push again.
+- Never commit `.env`, WSL2 `~/.hermes/.env`, runtime logs, model caches, or local credentials.
+- If you are interrupted, leave a PR comment or update the handoff section in the PR template with current status, verification, blockers, and next action.
+- Claude Code and other agents should read `CLAUDE.md` only as a pointer back to this file.

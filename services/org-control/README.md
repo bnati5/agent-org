@@ -23,6 +23,6 @@ It does not own:
 
 ```powershell
 uv sync --extra dev
-uv run pytest
+uv run --extra dev pytest
 uv run uvicorn org_control.main:app --host 127.0.0.1 --port 8000 --reload
 ```

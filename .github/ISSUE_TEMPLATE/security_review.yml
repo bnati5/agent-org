@@ -1,0 +1,39 @@
+name: Security Review
+description: Request a focused review of secrets, exposure, permissions, or agent bypass risk.
+title: "Security review: "
+labels:
+  - security
+body:
+  - type: textarea
+    id: surface
+    attributes:
+      label: Review Surface
+      description: List files, endpoints, scripts, workflows, or infrastructure paths to review.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Required Checks
+      options:
+        - label: No secrets or tokens in tracked files
+        - label: `.env` is ignored and not tracked
+        - label: Published ports are localhost-only
+        - label: Protected endpoints enforce authentication when configured
+        - label: Agent communication policy cannot be bypassed by identity spoofing
+        - label: External tools require an approved control path
+        - label: Logs and audit records redact secrets at the logger layer
+  - type: textarea
+    id: findings
+    attributes:
+      label: Findings
+      description: Record concrete risks with file paths, line numbers, and severity.
+    validations:
+      required: false
+  - type: textarea
+    id: recommended_fix
+    attributes:
+      label: Recommended Fix
+      description: Describe the smallest safe fix.
+    validations:
+      required: false
