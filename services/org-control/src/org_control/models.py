@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 ApprovalLevel = Literal["org_control", "manager", "human"]
@@ -16,6 +16,11 @@ AuditEventType = Literal[
     "policy_evaluation",
     "agent_message",
     "system_health",
+    "action_proposed",
+    "action_approved",
+    "action_rejected",
+    "action_executed",
+    "action_dry_run",
 ]
 
 
@@ -109,3 +114,61 @@ class AuditRecord(BaseModel):
 class AuditQueryResponse(BaseModel):
     request_id: str
     records: list[AuditRecord]
+
+
+ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked"]
+ActionRisk = Literal["low", "medium", "high"]
+
+
+class ActionProposalRequest(BaseModel):
+    request_id: str | None = Field(default=None, max_length=128)
+    proposer: str = Field(default="org_control", min_length=1, max_length=128)
+    department: str = Field(default="general", min_length=1, max_length=128)
+    action_type: str = Field(min_length=1, max_length=128)
+    target: str = Field(min_length=1, max_length=512)
+    description: str = Field(min_length=1, max_length=2_000)
+    risk: ActionRisk = "medium"
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def payload_must_be_small(self):
+        payload_size = len(str(self.payload))
+        if payload_size > 4_000:
+            raise ValueError("action payload is too large")
+        return self
+
+
+class ActionDecisionRequest(BaseModel):
+    actor: str = Field(default="human", min_length=1, max_length=128)
+    reason: str = Field(default="", max_length=2_000)
+
+
+class ActionExecuteRequest(BaseModel):
+    actor: str = Field(default="org_control", min_length=1, max_length=128)
+    dry_run: bool = False
+
+
+class ActionRecord(BaseModel):
+    action_id: str
+    request_id: str
+    created_at: datetime
+    updated_at: datetime
+    status: ActionStatus
+    proposer: str
+    department: str
+    action_type: str
+    target: str
+    description: str
+    risk: ActionRisk
+    decision: PolicyDecision
+    payload: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] | None = None
+
+
+class ActionListResponse(BaseModel):
+    actions: list[ActionRecord]
+
+
+class ActionExecuteResponse(BaseModel):
+    action: ActionRecord
+    output: dict[str, Any] | None = None

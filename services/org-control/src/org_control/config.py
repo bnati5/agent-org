@@ -18,8 +18,10 @@ class Settings:
     litellm_base_url: str = "http://127.0.0.1:4000/v1"
     litellm_api_key: str = "local-dev-placeholder"
     org_control_gateway_token: str = ""
+    human_approval_token: str = ""
     audit_dir: Path = Path("runtime/audit")
     audit_retention_days: int = 30
+    action_dir: Path = Path("runtime/actions")
 
 
 def _int_env(name: str, default: int) -> int:
@@ -41,6 +43,8 @@ def get_settings() -> Settings:
         litellm_base_url=os.getenv("LITELLM_BASE_URL", "http://127.0.0.1:4000/v1"),
         litellm_api_key=os.getenv("LITELLM_API_KEY", "local-dev-placeholder"),
         org_control_gateway_token=os.getenv("ORG_CONTROL_GATEWAY_TOKEN", ""),
+        human_approval_token=os.getenv("HUMAN_APPROVAL_TOKEN", ""),
         audit_dir=Path(os.getenv("AUDIT_DIR", "runtime/audit")),
         audit_retention_days=_int_env("AUDIT_RETENTION_DAYS", 30),
+        action_dir=Path(os.getenv("ACTION_DIR", "runtime/actions")),
     )

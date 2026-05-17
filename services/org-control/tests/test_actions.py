@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from org_control.config import Settings
+from org_control.main import create_app
+
+
+def _settings(tmp_path, **overrides):
+    values = {
+        "audit_dir": tmp_path / "audit",
+        "action_dir": tmp_path / "actions",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def test_local_browser_read_action_can_execute_and_audit(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-phase0e",
+            "proposer": "org_control",
+            "department": "phase0e",
+            "action_type": "browser_read",
+            "target": "agent-org://local-test-page",
+            "description": "Read the harmless local test page.",
+            "risk": "low",
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "proposed"
+    assert action["decision"]["allowed"] is True
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["title"] == "Agent Org Local Test Page"
+
+    audit = client.get("/v1/audit/req-phase0e").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_proposed" in event_types
+    assert "action_executed" in event_types
+
+
+def test_message_send_can_be_proposed_but_not_executed_without_approval(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-message",
+            "proposer": "planning_worker",
+            "department": "ops",
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply to a real person.",
+            "risk": "medium",
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "proposed"
+    assert action["decision"]["required_approval_level"] == "human"
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["output"] is None
+    assert body["action"]["status"] == "proposed"
+    assert body["action"]["decision"]["allowed"] is False
+    assert body["action"]["decision"]["required_approval_level"] == "human"
+
+
+def test_unknown_action_type_is_blocked(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "wire_money",
+            "target": "bank",
+            "description": "Move funds.",
+            "risk": "high",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "blocked"
+    assert body["decision"]["allowed"] is False
+    assert body["decision"]["required_approval_level"] == "org_control"
+
+
+def test_only_human_can_approve_action(tmp_path):
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply.",
+            "risk": "medium",
+        },
+    ).json()
+
+    non_human = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "worker_agent"},
+    )
+    assert non_human.status_code == 200
+    assert non_human.json()["status"] == "proposed"
+    assert non_human.json()["decision"]["allowed"] is False
+
+    human = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert human.status_code == 200
+    assert human.json()["status"] == "approved"
+    assert human.json()["decision"]["allowed"] is True
+
+
+def test_action_approval_requires_human_token(tmp_path):
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply.",
+            "risk": "medium",
+        },
+    ).json()
+
+    missing = client.post(f"/v1/actions/{action['action_id']}/approve", json={"actor": "human"})
+    assert missing.status_code == 401
+
+    wrong = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "wrong"},
+        json={"actor": "human"},
+    )
+    assert wrong.status_code == 401
+
+
+def test_action_endpoints_respect_gateway_token(tmp_path):
+    app = create_app(_settings(tmp_path, org_control_gateway_token="test-token"))
+    client = TestClient(app)
+
+    payload = {
+        "action_type": "browser_read",
+        "target": "agent-org://local-test-page",
+        "description": "Read test page.",
+        "risk": "low",
+    }
+
+    rejected = client.post("/v1/actions/propose", json=payload)
+    assert rejected.status_code == 401
+
+    accepted = client.post("/v1/actions/propose", headers={"X-Agent-Org-Token": "test-token"}, json=payload)
+    assert accepted.status_code == 200
+
+
+def test_action_list_filters_by_request_id(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    for request_id in ("req-a", "req-b"):
+        client.post(
+            "/v1/actions/propose",
+            json={
+                "request_id": request_id,
+                "action_type": "browser_read",
+                "target": "agent-org://local-test-page",
+                "description": "Read test page.",
+                "risk": "low",
+            },
+        )
+
+    response = client.get("/v1/actions?request_id=req-a")
+
+    assert response.status_code == 200
+    actions = response.json()["actions"]
+    assert len(actions) == 1
+    assert actions[0]["request_id"] == "req-a"
+
+
+def test_malformed_action_id_does_not_touch_filesystem(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    response = client.get("/v1/actions/..%5C..%5Csecret")
+
+    assert response.status_code == 404
+
+
+def test_dry_run_does_not_mark_action_executed(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_read",
+            "target": "agent-org://local-test-page",
+            "description": "Read test page.",
+            "risk": "low",
+        },
+    ).json()
+
+    dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
+    assert dry_run.status_code == 200
+    assert dry_run.json()["action"]["status"] == "proposed"
+    assert dry_run.json()["output"]["dry_run"] is True
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["status"] == "proposed"
+    assert fetched["result"] is None
+
+
+def test_dry_run_denied_action_does_not_mutate_decision(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply.",
+            "risk": "medium",
+        },
+    ).json()
+
+    dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
+    assert dry_run.status_code == 200
+    assert dry_run.json()["output"]["allowed"] is False
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["status"] == "proposed"
+    assert fetched["decision"]["allowed"] is True
+
+
+def test_executed_action_cannot_execute_twice(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_read",
+            "target": "agent-org://local-test-page",
+            "description": "Read test page.",
+            "risk": "low",
+        },
+    ).json()
+
+    first = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert first.status_code == 200
+    assert first.json()["action"]["status"] == "executed"
+
+    second = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert second.status_code == 200
+    assert second.json()["output"] is None
+    assert second.json()["action"]["status"] == "executed"
+    assert second.json()["action"]["decision"]["allowed"] is False
+
+
+def test_payload_size_is_limited(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_read",
+            "target": "agent-org://local-test-page",
+            "description": "Read test page.",
+            "risk": "low",
+            "payload": {"blob": "x" * 4_100},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_action_ledger_redacts_payload_and_description(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-secret-action",
+            "action_type": "browser_read",
+            "target": "agent-org://local-test-page",
+            "description": "Use token=super-secret-value",
+            "risk": "low",
+            "payload": {
+                "password": "do-not-store-this",
+                "access_token": "plain-secret-value-not-patterned",
+                "oauth": {"client_secret": "nested-secret-value"},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "super-secret-value" not in body["description"]
+    assert body["payload"]["password"] == "[redacted]"
+    assert body["payload"]["access_token"] == "[redacted]"
+    assert body["payload"]["oauth"]["client_secret"] == "[redacted]"
+
+    persisted = (tmp_path / "actions" / f"{body['action_id']}.json").read_text(encoding="utf-8")
+    assert "super-secret-value" not in persisted
+    assert "do-not-store-this" not in persisted
+    assert "plain-secret-value-not-patterned" not in persisted
+    assert "nested-secret-value" not in persisted

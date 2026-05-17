@@ -15,7 +15,7 @@ If PowerShell blocks local scripts:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-The script runs tests, scans git-visible files, validates Docker Compose, starts the stack, verifies loopback-only ports, runs API smoke checks, and reports optional Hermes status.
+The script runs tests, scans git-visible files, validates Docker Compose, starts the stack, verifies loopback-only ports, runs API smoke checks, and reports optional Hermes status. It requires `ORG_CONTROL_GATEWAY_TOKEN` in `.env` so protected endpoints are not accidentally left open during verification.
 
 ## Start
 

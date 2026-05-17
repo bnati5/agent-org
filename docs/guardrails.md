@@ -50,6 +50,7 @@ Phase 0E starts adding levels 3 and 4 for personal automation. Level 5 is allowe
 
 - `/health` and `/ready` are unauthenticated.
 - Protected `/v1` endpoints require `X-Agent-Org-Token` when `ORG_CONTROL_GATEWAY_TOKEN` is configured.
+- Action approval requires `X-Agent-Org-Human-Token` when `HUMAN_APPROVAL_TOKEN` is configured.
 - Token comparison uses constant-time comparison.
 - Telegram and Hermes tokens live in WSL2 `~/.hermes/.env`, not in git.
 
@@ -69,6 +70,7 @@ Vikunja and Telegram will provide human approval later. Until then, policy retur
 
 - Browser automation should use a separate automation profile when possible.
 - External writes are logged as actions with request IDs.
+- The gateway token can propose actions, but it cannot approve actions.
 - Purchases, payments, subscriptions, financial trades, public posts, irreversible deletes, and messages to real people require approval until the exact workflow is promoted.
 - Agents must not bypass CAPTCHAs, paywalls, bans, rate limits, or platform anti-abuse systems.
 - Secrets stay in local env files or provider credential stores, not in prompts or audit logs.
