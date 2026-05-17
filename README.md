@@ -51,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 
 This checks tests, tracked-file safety, Docker Compose, localhost port binding, service readiness, and API smoke behavior.
 
-If `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env`, protected `/v1` smoke calls use it through the `X-Agent-Org-Token` header.
+If `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env`, protected `/v1` smoke calls use it through the `X-Agent-Org-Token` header. `verify.ps1` requires this token to be present.
 
 ## Setup
 
@@ -156,6 +156,18 @@ See [docs/phase0d-live-ops.md](docs/phase0d-live-ops.md).
 This is a personal-use system. Phase 0E moves toward practical autonomy: browser workflows, account workflows, replies, and repeatable tasks. The route is not to open every Hermes tool to Telegram. The route is to put tools behind `org-control`, audit every external write, and promote task classes from draft to supervised action to bounded autonomous execution.
 
 See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+
+Phase 0E now includes the first action ledger endpoints:
+
+- `POST /v1/actions/propose`
+- `GET /v1/actions`
+- `GET /v1/actions/{action_id}`
+- `POST /v1/actions/{action_id}/approve`
+- `POST /v1/actions/{action_id}/reject`
+- `POST /v1/actions/{action_id}/execute`
+
+Only `browser_read` against `agent-org://local-test-page` has an executor. Higher-risk actions can be proposed and audited, but execution stays blocked until a later tool executor is added.
+Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions.
 
 ## Example request
 

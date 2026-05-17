@@ -139,8 +139,11 @@ jobs:
           import json
           import urllib.request
 
+          HEADERS = {"X-Agent-Org-Token": "local-dev-placeholder"}
+
           def get_json(url):
-              with urllib.request.urlopen(url, timeout=10) as response:
+              request = urllib.request.Request(url, headers=HEADERS)
+              with urllib.request.urlopen(request, timeout=10) as response:
                   return json.loads(response.read().decode("utf-8"))
 
           health = get_json("http://127.0.0.1:8000/health")
@@ -161,7 +164,7 @@ jobs:
           request = urllib.request.Request(
               "http://127.0.0.1:8000/v1/org/request",
               data=body,
-              headers={"Content-Type": "application/json"},
+              headers={"Content-Type": "application/json", **HEADERS},
               method="POST",
           )
           with urllib.request.urlopen(request, timeout=20) as response:

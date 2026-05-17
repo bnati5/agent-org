@@ -115,10 +115,11 @@ Invoke-Step "Container health and port bindings" {
 
 Invoke-Step "API smoke tests" {
     $gatewayToken = Get-DotEnvValue "ORG_CONTROL_GATEWAY_TOKEN"
-    $headers = @{}
-    if ($gatewayToken) {
-        $headers["X-Agent-Org-Token"] = $gatewayToken
+    if (-not $gatewayToken) {
+        Fail "ORG_CONTROL_GATEWAY_TOKEN is missing. Run scripts\setup-org-control-token.ps1 or use .env.example placeholder for local smoke tests."
     }
+    $headers = @{}
+    $headers["X-Agent-Org-Token"] = $gatewayToken
 
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 5
     if ($health.status -ne "ok") {
@@ -140,6 +141,24 @@ Invoke-Step "API smoke tests" {
     $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/org/request" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15
     if (-not $response.request_id -or @($response.workers).Count -lt 1) {
         Fail "Org request smoke test failed"
+    }
+
+    $actionBody = @{
+        request_id = $response.request_id
+        proposer = "org_control"
+        department = "phase0e"
+        action_type = "browser_read"
+        target = "agent-org://local-test-page"
+        description = "Read the harmless Phase 0E local test page."
+        risk = "low"
+    } | ConvertTo-Json
+    $action = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/actions/propose" -Headers $headers -ContentType "application/json" -Body $actionBody -TimeoutSec 5
+    if (-not $action.action_id -or $action.status -ne "proposed") {
+        Fail "Action proposal smoke test failed"
+    }
+    $execution = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/actions/$($action.action_id)/execute" -Headers $headers -ContentType "application/json" -Body '{"actor":"org_control"}' -TimeoutSec 5
+    if ($execution.action.status -ne "executed" -or $execution.output.title -ne "Agent Org Local Test Page") {
+        Fail "Action execution smoke test failed"
     }
 }
 

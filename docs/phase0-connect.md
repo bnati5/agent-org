@@ -44,6 +44,7 @@ See `docs/operations.md` for logs, recovery, and optional live Ollama checks.
 - `/v1/models` returns `agentorg-default`, `agentorg-reason`, and `agentorg-code`.
 - `/v1/org/request` returns a `request_id`, worker outputs, policy decisions, and a final response.
 - `/v1/audit/{request_id}` returns JSONL-backed audit records.
+- `/v1/actions/propose` stores action proposals in the Phase 0E action ledger.
 
 ## Known limitations
 
@@ -51,4 +52,4 @@ See `docs/operations.md` for logs, recovery, and optional live Ollama checks.
 - Ollama and LiteLLM integration are configured but not required for tests.
 - No public access is configured.
 - No cloud provider is configured.
-- No external tools execute.
+- Only the harmless `agent-org://local-test-page` action executor runs.

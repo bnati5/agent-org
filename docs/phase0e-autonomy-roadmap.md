@@ -101,6 +101,30 @@ Phase 0E should add:
 
 That gets the system closer to real autonomy without giving a raw chat session unlimited access to every tool on the machine.
 
+## Implemented first slice
+
+The first Phase 0E slice adds an action ledger to `org-control`:
+
+- `POST /v1/actions/propose`
+- `GET /v1/actions`
+- `GET /v1/actions/{action_id}`
+- `POST /v1/actions/{action_id}/approve`
+- `POST /v1/actions/{action_id}/reject`
+- `POST /v1/actions/{action_id}/execute`
+
+The only executable action is:
+
+```text
+action_type=browser_read
+target=agent-org://local-test-page
+```
+
+That action returns deterministic local test-page content. It proves the policy, audit, persistence, and execution shape without granting real browser or website access yet. `browser_write`, `account_create`, and `message_send` can be proposed and audited, but execution is blocked until dedicated executors are added.
+
+Approval is intentionally separate from gateway access. `/v1/actions/{action_id}/approve` requires `X-Agent-Org-Human-Token`, backed by `HUMAN_APPROVAL_TOKEN`. The normal Hermes gateway token cannot approve actions by itself.
+
+Action records are stored under `ACTION_DIR`. Action IDs must be UUIDs, payload size is capped, and obvious secret-bearing fields are redacted before persistence.
+
 ## Source notes
 
 - Hermes current docs describe both WSL2 and native Windows paths.

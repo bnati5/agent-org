@@ -6,12 +6,19 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from org_control.actions import ActionLedger
 from org_control.audit import AuditLogger, summarize_message
 from org_control.config import Settings
 from org_control.graph.supervisor import SupervisorRunner
 from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
 from org_control.models import (
+    ActionDecisionRequest,
+    ActionExecuteRequest,
+    ActionExecuteResponse,
+    ActionListResponse,
+    ActionProposalRequest,
+    ActionRecord,
     AgentMessageRequest,
     AgentMessageResponse,
     AuditQueryResponse,
@@ -77,6 +84,7 @@ def _privileged_sender_block(request: AgentMessageRequest) -> PolicyDecision:
 
 def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry) -> APIRouter:
     router = APIRouter()
+    actions = ActionLedger(settings=settings, audit=audit)
 
     def require_gateway_token(request: Request) -> None:
         expected = settings.org_control_gateway_token.strip()
@@ -87,6 +95,20 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="valid org-control gateway token required",
+            )
+
+    def require_human_approval_token(request: Request) -> None:
+        expected = settings.human_approval_token.strip()
+        if not expected:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="human approval token is not configured",
+            )
+        provided = request.headers.get("X-Agent-Org-Human-Token", "")
+        if not provided or not compare_digest(provided, expected):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="valid human approval token required",
             )
 
     @router.get("/health", response_model=HealthResponse)
@@ -190,5 +212,45 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
     @router.get("/v1/audit/{request_id}", response_model=AuditQueryResponse, dependencies=[Depends(require_gateway_token)])
     def get_audit(request_id: str) -> AuditQueryResponse:
         return AuditQueryResponse(request_id=request_id, records=audit.get_records(request_id))
+
+    @router.post("/v1/actions/propose", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
+    def propose_action(request: ActionProposalRequest) -> ActionRecord:
+        return actions.propose(request)
+
+    @router.get("/v1/actions", response_model=ActionListResponse, dependencies=[Depends(require_gateway_token)])
+    def list_actions(request_id: str | None = None) -> ActionListResponse:
+        return ActionListResponse(actions=actions.list(request_id=request_id))
+
+    @router.get("/v1/actions/{action_id}", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
+    def get_action(action_id: str) -> ActionRecord:
+        action = actions.get(action_id)
+        if action is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
+        return action
+
+    @router.post(
+        "/v1/actions/{action_id}/approve",
+        response_model=ActionRecord,
+        dependencies=[Depends(require_gateway_token), Depends(require_human_approval_token)],
+    )
+    def approve_action(action_id: str, request: ActionDecisionRequest) -> ActionRecord:
+        action = actions.approve(action_id, request)
+        if action is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
+        return action
+
+    @router.post("/v1/actions/{action_id}/reject", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
+    def reject_action(action_id: str, request: ActionDecisionRequest) -> ActionRecord:
+        action = actions.reject(action_id, request)
+        if action is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
+        return action
+
+    @router.post("/v1/actions/{action_id}/execute", response_model=ActionExecuteResponse, dependencies=[Depends(require_gateway_token)])
+    def execute_action(action_id: str, request: ActionExecuteRequest) -> ActionExecuteResponse:
+        response = actions.execute(action_id, request)
+        if response is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
+        return response
 
     return router

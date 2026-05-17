@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from org_control.models import AgentMessageRequest, PolicyDecision
+from org_control.models import ActionProposalRequest, ActionRecord, AgentMessageRequest, PolicyDecision
 
 
 MANAGERS = {"executive_manager", "department_manager", "same_department_manager"}
@@ -115,4 +115,60 @@ def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
         allowed=False,
         reason="communication path is not allowlisted",
         required_approval_level="org_control",
+    )
+
+
+def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
+    if request.action_type == "browser_read" and request.target == "agent-org://local-test-page":
+        return PolicyDecision(allowed=True, reason="local browser-read test action is allowlisted")
+
+    if request.action_type == "browser_read":
+        return PolicyDecision(
+            allowed=True,
+            reason="browser read outside the local test page requires supervised approval",
+            required_approval_level="human",
+        )
+
+    if request.action_type in {"browser_write", "account_create", "message_send"}:
+        return PolicyDecision(
+            allowed=True,
+            reason=f"{request.action_type} requires explicit human approval before execution",
+            required_approval_level="human",
+        )
+
+    return PolicyDecision(
+        allowed=False,
+        reason="action type is not allowlisted",
+        required_approval_level="org_control",
+    )
+
+
+def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
+    if action.status == "executed":
+        return PolicyDecision(
+            allowed=False,
+            reason="executed action cannot be executed again",
+            required_approval_level="org_control",
+        )
+    if action.status in {"rejected", "blocked"}:
+        return PolicyDecision(
+            allowed=False,
+            reason=f"action status {action.status} cannot be executed",
+            required_approval_level="human",
+        )
+
+    if action.action_type == "browser_read" and action.target == "agent-org://local-test-page":
+        return PolicyDecision(allowed=True, reason="local browser-read test action can execute")
+
+    if action.status == "approved":
+        return PolicyDecision(
+            allowed=False,
+            reason="approved action has no executor implemented in Phase 0E",
+            required_approval_level="org_control",
+        )
+
+    return PolicyDecision(
+        allowed=False,
+        reason="action requires approval before execution",
+        required_approval_level="human",
     )

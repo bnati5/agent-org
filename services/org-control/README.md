@@ -9,6 +9,7 @@ It owns:
 - Request IDs.
 - Supervisor orchestration.
 - The model gateway adapter boundary.
+- Phase 0E action proposals and the local test-page action executor.
 
 It does not own:
 
@@ -18,6 +19,19 @@ It does not own:
 - MCP server execution.
 - Money movement.
 - Public exposure.
+
+## Phase 0E action ledger
+
+The action ledger stores proposed actions under `ACTION_DIR`. Approvals require `X-Agent-Org-Human-Token`; gateway auth alone is not enough.
+
+Only this action executes:
+
+```text
+action_type=browser_read
+target=agent-org://local-test-page
+```
+
+Everything higher-risk is proposal and audit only until a dedicated executor is added.
 
 ## Run
 
