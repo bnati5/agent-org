@@ -80,3 +80,21 @@ One architecture review drifted to an older Morning Brief and n8n scope and refe
 - Treat WSL2, Hermes install, installed plugin, token mirroring, plugin parity, and audit visibility as required for Phase 0D local readiness.
 - Keep Telegram live acceptance local-only. Require numeric `TELEGRAM_ALLOWED_USERS` when the Telegram env gate is requested.
 - Do not treat the Hermes plugin hook as the only guardrail. Hermes gateway configuration must still restrict Telegram to the `agent-org-control` toolset.
+
+## Phase 0E source refresh
+
+- Current Hermes docs now describe both WSL2 and native Windows. Native Windows is still early beta, but gateway, browser tool, MCP servers, cron, and most features are listed as supported. WSL2 remains the verified path on this workstation.
+- Hermes WSL2 docs say WSL is useful for POSIX-heavy work, while native Windows is fine or better when avoiding the Windows and WSL boundary matters.
+- Hermes Telegram docs still require numeric `TELEGRAM_ALLOWED_USERS`; usernames are not enough.
+- Hermes MCP docs recommend filtering tools immediately with explicit includes or excludes, and show a WSL2 to Windows Chrome bridge through `chrome-devtools-mcp`.
+- Playwright docs warn against automating the default Chrome user data directory. Use a separate automation profile for repeatable browser workflows.
+- n8n human-in-the-loop docs support selective approval for higher-risk tools and Telegram as an approval channel. That fits Phase 0E and 0F better than writing custom approval plumbing first.
+
+Sources checked:
+
+- https://hermes-agent.nousresearch.com/docs/user-guide/windows-wsl-quickstart
+- https://hermes-agent.nousresearch.com/docs/user-guide/windows-native
+- https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/messaging/telegram.md
+- https://github.com/NousResearch/hermes-agent/blob/main/website/docs/guides/use-mcp-with-hermes.md
+- https://playwright.dev/docs/api/class-browsertype
+- https://docs.n8n.io/advanced-ai/human-in-the-loop-tools/

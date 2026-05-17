@@ -31,9 +31,16 @@ Do not add Telegram, Hermes, Langfuse, Vikunja, n8n, MCP server execution, OpenH
 Phase 0C permits only the controlled Hermes and Telegram bridge:
 
 - Repo-tracked Hermes plugin source under `integrations/hermes/plugins/agent-org-control`.
-- WSL2 install and smoke scripts for that plugin.
+- WSL2 install and smoke scripts for that plugin, with native Windows Hermes allowed as a fallback when WSL2 is the blocker.
 - Gateway token auth on protected `org-control` endpoints.
 - No separate Telegram bot, public webhook, cloud provider, MCP execution, or external side effect.
+
+Phase 0E changes the direction from foundation-only to personal autonomy prep:
+
+- Add tool execution behind `org-control`, not directly from free-form chat.
+- Prefer cheap local models and free local tooling.
+- Permit browser and account automation only through explicit tool policies, audit records, and action budgets.
+- Keep purchases, financial actions, public posts, irreversible deletes, and messages to real people behind approval until the exact workflow is promoted.
 
 ## Security defaults
 
@@ -45,6 +52,7 @@ Phase 0C permits only the controlled Hermes and Telegram bridge:
 - Protected `/v1` endpoints require `X-Agent-Org-Token` when `ORG_CONTROL_GATEWAY_TOKEN` is set.
 - Long-term memory writes are blocked unless approved.
 - Knowledge artifact writes from workers become draft proposals.
+- Personal-use autonomy is allowed, but raw secrets, passwords, tokens, and private files must not be stored in prompts or audit logs.
 
 ## Review discipline
 

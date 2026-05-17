@@ -1,6 +1,6 @@
 # Phase 0D Live Ops Closure
 
-Phase 0D proves the local foundation works as an operator-controlled system. It does not add new services.
+Phase 0D proves the local foundation works as an operator-controlled system. It does not add new services. WSL2 is the current verified Hermes runtime, and native Windows Hermes is an accepted beta fallback if WSL2 becomes the blocker.
 
 ## Goal
 
@@ -20,8 +20,8 @@ Only `/org <request>` is the organization control path.
 ## Preconditions
 
 - Docker Desktop is running.
-- WSL2 is available.
-- Hermes is installed in WSL2.
+- WSL2 is available for the current verified path, or native Windows Hermes is installed as the fallback.
+- Hermes is installed in the active runtime.
 - The `agent-org-control` Hermes plugin is installed.
 - Telegram bot token and numeric Telegram user ID are available locally for live acceptance.
 - No public ports, webhooks, cloud providers, MCP execution, or money actions.
@@ -148,6 +148,15 @@ hermes gateway status
 ```
 
 Use polling mode only. Do not configure Telegram webhooks.
+
+Native Windows beta fallback:
+
+```powershell
+hermes gateway setup
+hermes gateway run
+```
+
+Run `scripts\install-hermes-agentorg-plugin-native.ps1` first, and keep `%LOCALAPPDATA%\hermes\.env` private.
 
 ## Live Telegram Acceptance
 

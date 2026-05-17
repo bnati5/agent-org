@@ -20,7 +20,7 @@ Only `/org <request>` is the controlled Telegram path. Free-form Hermes chat is 
 - `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1` passes.
 - Docker services are healthy and bound to `127.0.0.1`.
 - `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env` before live Hermes use.
-- WSL2 can reach `http://127.0.0.1:8000`.
+- The active Hermes runtime can reach `http://127.0.0.1:8000`.
 - Telegram bot token and numeric Telegram user ID are available locally.
 - No cloud provider keys are configured.
 
@@ -47,9 +47,19 @@ docker compose up -d --build
 
 Keep the generated value private. Do not paste it into chat or commit it.
 
-## Install Hermes In WSL2
+## Pick The Hermes Runtime
 
-Hermes should run in WSL2 on this workstation.
+WSL2 is the current verified runtime on this workstation. Current upstream docs also support native Windows Hermes as an early beta. Use native Windows when WSL2 path or browser bridging becomes the real blocker.
+
+Do not run both gateways against the same Telegram bot token at the same time.
+
+Check both runtimes:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-hermes-runtime.ps1
+```
+
+## Install Hermes In WSL2
 
 ```powershell
 wsl
@@ -102,13 +112,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-age
 
 The repo source remains authoritative. The script copies it to WSL2 under `~/.hermes/plugins/agent-org-control` and enables the plugin if Hermes is installed.
 
+## Native Windows Beta Fallback
+
+Install native Windows Hermes from PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex
+```
+
+Open a new terminal, then install the plugin:
+
+```powershell
+cd C:\Projects\agent-org
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin-native.ps1
+```
+
+Configure `%LOCALAPPDATA%\hermes\.env` locally:
+
+```text
+AGENT_ORG_CONTROL_URL=http://127.0.0.1:8000
+AGENT_ORG_CONTROL_TOKEN=<same value as ORG_CONTROL_GATEWAY_TOKEN>
+AGENT_ORG_CONTROL_DEPARTMENT=phase0
+AGENT_ORG_CONTROL_SOURCE=hermes_telegram
+TELEGRAM_BOT_TOKEN=<from BotFather>
+TELEGRAM_ALLOWED_USERS=<numeric Telegram user id>
+```
+
+Native Windows is acceptable for this personal-use project, especially for Windows browser and desktop automation. Keep the same tool restriction posture until Phase 0E adds audited tool execution through `org-control`.
+
 ## Start Telegram Gateway
 
 Inside WSL2:
 
 ```bash
 hermes gateway setup
-hermes gateway
+hermes gateway run
 ```
 
 For an always-on local setup after the foreground gateway works:

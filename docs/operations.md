@@ -63,6 +63,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-c
 
 The smoke test verifies WSL2 can reach `org-control`, then imports the installed WSL2 plugin if present. It skips cleanly when the plugin is not installed.
 
+## Hermes runtime check
+
+Check WSL2 and native Windows Hermes without printing secrets:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-hermes-runtime.ps1
+```
+
+Require at least one Hermes install:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-hermes-runtime.ps1 -RequireAnyHermes
+```
+
 ## Phase 0D live ops verification
 
 Generate or mirror the protected token:
@@ -95,7 +109,7 @@ Run these inside WSL2:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 hermes gateway setup
-hermes gateway
+hermes gateway run
 ```
 
 After the foreground gateway works:
@@ -108,6 +122,17 @@ journalctl --user -u hermes-gateway -f
 ```
 
 Keep Telegram in polling mode for Phase 0C.
+
+Native Windows beta fallback:
+
+```powershell
+irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin-native.ps1
+hermes gateway setup
+hermes gateway run
+```
+
+Do not run WSL2 and native Windows gateways against the same Telegram bot token at the same time.
 
 ## Recovery
 
@@ -134,3 +159,5 @@ hermes gateway start
 ```
 
 If `hermes doctor` fails while probing `gh`, check whether WSL is picking up the Windows GitHub CLI from the inherited Windows path. That warning does not block Phase 0C `/org` routing.
+
+If WSL2 is the blocker, use the native Windows beta path above and keep the same `org-control` token in `%LOCALAPPDATA%\hermes\.env`.

@@ -14,7 +14,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 
 ## What does not run yet
 
-Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. Hermes and Telegram are prepared in Phase 0C, but they are not active by default without local WSL2 setup and private tokens.
+Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. Hermes and Telegram are prepared in Phase 0C, but they are not active by default without local Hermes setup and private tokens.
 
 ## Verified baseline
 
@@ -96,7 +96,15 @@ All exposed ports bind to `127.0.0.1`.
 
 ## Hermes And Telegram
 
-Phase 0C connects Hermes and Telegram through a repo-owned Hermes plugin. Install the plugin into WSL2 with:
+Phase 0C connects Hermes and Telegram through a repo-owned Hermes plugin. WSL2 is the current verified runtime. Native Windows Hermes is an accepted beta fallback when WSL2 becomes the blocker.
+
+Check both Hermes runtimes with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-hermes-runtime.ps1
+```
+
+Install the plugin into WSL2 with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin.ps1
@@ -109,6 +117,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-c
 ```
 
 See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
+
+Install the plugin into native Windows Hermes with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin-native.ps1
+```
 
 ## Live Ops Closure
 
@@ -136,6 +150,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps
 ```
 
 See [docs/phase0d-live-ops.md](docs/phase0d-live-ops.md).
+
+## Autonomy Direction
+
+This is a personal-use system. Phase 0E moves toward practical autonomy: browser workflows, account workflows, replies, and repeatable tasks. The route is not to open every Hermes tool to Telegram. The route is to put tools behind `org-control`, audit every external write, and promote task classes from draft to supervised action to bounded autonomous execution.
+
+See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 ## Example request
 
