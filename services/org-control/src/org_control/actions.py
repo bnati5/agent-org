@@ -163,20 +163,18 @@ class ActionLedger:
                 reason=f"cannot approve action with status {action.status}",
                 required_approval_level="human",
             )
-            action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
-            action = self._write(action)
-            self._audit(action=action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
-            return action
+            error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
+            self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
+            return error_action
         if request.actor != "human":
             decision = PolicyDecision(
                 allowed=False,
                 reason="only human can approve external actions in Phase 0E",
                 required_approval_level="human",
             )
-            action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
-            action = self._write(action)
-            self._audit(action=action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
-            return action
+            error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
+            self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
+            return error_action
         decision = PolicyDecision(allowed=True, reason=request.reason or "approved")
         action = action.model_copy(update={"status": "approved", "decision": decision, "updated_at": datetime.now(UTC)})
         action = self._write(action)
@@ -193,10 +191,9 @@ class ActionLedger:
                 reason=f"cannot reject action with status {action.status}",
                 required_approval_level="human",
             )
-            action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
-            action = self._write(action)
-            self._audit(action=action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
-            return action
+            error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
+            self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
+            return error_action
         action = action.model_copy(update={"status": "rejected", "updated_at": datetime.now(UTC)})
         action = self._write(action)
         self._audit(action=action, event_type="action_rejected", allowed=False, reason=request.reason or "rejected", actor=request.actor)
@@ -217,10 +214,9 @@ class ActionLedger:
                 }
                 self._audit(action=action, event_type="action_dry_run", allowed=False, reason=decision.reason, actor=request.actor)
                 return ActionExecuteResponse(action=action, output=output)
-            action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
-            action = self._write(action)
-            self._audit(action=action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
-            return ActionExecuteResponse(action=action, output=None)
+            error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
+            self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
+            return ActionExecuteResponse(action=error_action, output=None)
 
         output = LOCAL_TEST_PAGE_OUTPUT if not request.dry_run else {"dry_run": True, **LOCAL_TEST_PAGE_OUTPUT}
         if request.dry_run:

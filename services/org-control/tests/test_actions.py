@@ -302,6 +302,60 @@ def test_payload_size_is_limited(tmp_path):
     assert response.status_code == 422
 
 
+def test_approve_error_does_not_mutate_disk_state(tmp_path):
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply.",
+            "risk": "medium",
+        },
+    ).json()
+    original_decision = action["decision"]
+
+    non_human = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "worker_agent"},
+    )
+    assert non_human.status_code == 200
+    assert non_human.json()["decision"]["allowed"] is False
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["decision"]["allowed"] == original_decision["allowed"]
+    assert fetched["decision"]["reason"] == original_decision["reason"]
+    assert fetched["status"] == "proposed"
+
+
+def test_execute_block_does_not_mutate_disk_state(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "message_send",
+            "target": "telegram:user",
+            "description": "Send a reply.",
+            "risk": "medium",
+        },
+    ).json()
+    original_decision = action["decision"]
+
+    result = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert result.status_code == 200
+    assert result.json()["output"] is None
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["decision"]["allowed"] == original_decision["allowed"]
+    assert fetched["decision"]["reason"] == original_decision["reason"]
+    assert fetched["status"] == "proposed"
+
+
 def test_action_ledger_redacts_payload_and_description(tmp_path):
     app = create_app(_settings(tmp_path))
     client = TestClient(app)
