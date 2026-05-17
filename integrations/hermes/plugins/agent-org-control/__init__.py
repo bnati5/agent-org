@@ -188,7 +188,7 @@ def _handle_org_propose(args: str) -> str:
             return f"proposal blocked: {decision.get('reason', 'unknown')}"
         short_id = str(action.get("action_id", ""))[:8]
         full_id = str(action.get("action_id", ""))
-        return f"proposed [{short_id}] {action_type} {target}\nstatus: {action.get('status')}\nuse /approve {full_id} to execute"
+        return f"proposed [{short_id}] {action_type} {target}\nstatus: {action.get('status')}\nuse /org approve {full_id} to execute"
     except Exception as error:
         return f"propose failed: {_safe_error(error)}"
 
@@ -198,6 +198,12 @@ def _handle_org_command(raw_args: str) -> str:
         stripped = raw_args.strip()
         if stripped.lower().startswith("propose "):
             return _handle_org_propose(stripped[len("propose "):].strip())
+        if stripped.lower() == "actions":
+            return _handle_actions_command("")
+        if stripped.lower().startswith("approve "):
+            return _handle_approve_command(stripped[len("approve "):].strip())
+        if stripped.lower().startswith("deny "):
+            return _handle_deny_command(stripped[len("deny "):].strip())
         return _format_response(_post_org_request(raw_args))
     except Exception as error:
         return f"org-control request failed: {_safe_error(error)}"
@@ -228,7 +234,7 @@ def _validate_action_id(raw_id: str) -> str | None:
 def _handle_approve_command(raw_args: str) -> str:
     action_id = _validate_action_id(raw_args)
     if not action_id:
-        return "usage: /approve <action_id> (action_id must be a UUID)"
+        return "usage: /org approve <action_id> (action_id must be a UUID)"
     human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
     if not human_token:
         return "AGENT_ORG_CONTROL_HUMAN_TOKEN is not configured; approval not available"
@@ -263,7 +269,7 @@ def _handle_approve_command(raw_args: str) -> str:
 def _handle_deny_command(raw_args: str) -> str:
     action_id = _validate_action_id(raw_args)
     if not action_id:
-        return "usage: /deny <action_id> (action_id must be a UUID)"
+        return "usage: /org deny <action_id> (action_id must be a UUID)"
     try:
         action = _http_call(
             "POST",
@@ -345,7 +351,10 @@ def register(ctx):
     ctx.register_command(
         "org",
         handler=_handle_org_command,
-        description="Send a request through org-control. Use 'propose <type> <target> <desc>' to propose an action.",
+        description=(
+            "Send a request through org-control. Subcommands: propose <type> <target> <desc>, "
+            "actions, approve <id>, deny <id>."
+        ),
     )
     ctx.register_command(
         "actions",

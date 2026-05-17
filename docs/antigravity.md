@@ -84,7 +84,7 @@ These files exclude local secrets, runtime logs, caches, virtual environments, b
 - Hermes plugin for controlled Telegram commands.
 - `/org` request path through the supervisor.
 - Action ledger for proposed, approved, rejected, and executed actions.
-- Telegram `/org propose`, `/actions`, `/approve`, and `/deny` commands.
+- Telegram `/org propose`, `/org actions`, `/org approve`, and `/org deny` commands.
 - Harmless executable action: `browser_read` against `agent-org://local-test-page`.
 
 ## Not Yet Implemented

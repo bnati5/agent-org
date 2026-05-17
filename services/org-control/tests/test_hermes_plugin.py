@@ -136,7 +136,7 @@ def test_tool_guard_does_not_block_non_telegram_context():
     assert decision is None
 
 
-# Phase 0F: /actions, /approve, /deny command tests
+# Phase 0F: action approval command tests
 
 
 _SAMPLE_PROPOSED_ACTION = {
@@ -236,6 +236,61 @@ def test_org_propose_missing_args_returns_usage():
     result = plugin._handle_org_command("propose browser_read")
 
     assert "usage" in result.lower()
+
+
+def test_org_actions_subcommand_lists_pending_proposed(monkeypatch):
+    plugin = load_plugin()
+
+    list_response = {
+        "actions": [
+            _SAMPLE_PROPOSED_ACTION,
+            {**_SAMPLE_PROPOSED_ACTION, "action_id": "cccccccc-0000-0000-0000-000000000003", "status": "executed"},
+        ]
+    }
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(list_response))
+
+    result = plugin._handle_org_command("actions")
+
+    assert "aaaaaaaa" in result
+    assert "cccccccc" not in result
+    assert "pending" in result
+
+
+def test_org_approve_subcommand_approves_and_executes_browser_read(monkeypatch):
+    plugin = load_plugin()
+    captured_urls = []
+
+    def fake_urlopen(request, timeout):
+        captured_urls.append(request.full_url)
+        if "approve" in request.full_url:
+            return FakeResponse(_SAMPLE_APPROVED_ACTION)
+        return FakeResponse(_SAMPLE_EXECUTED_RESULT)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("approve aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert any("approve" in u for u in captured_urls)
+    assert any("execute" in u for u in captured_urls)
+    assert "Agent Org Local Test Page" in result
+
+
+def test_org_deny_subcommand_rejects_action(monkeypatch):
+    plugin = load_plugin()
+
+    def fake_urlopen(request, timeout):
+        assert "reject" in request.full_url
+        rejected = {**_SAMPLE_PROPOSED_ACTION, "status": "rejected"}
+        return FakeResponse(rejected)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("deny aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert "denied" in result
+    assert "rejected" in result
 
 
 def test_actions_command_lists_pending_proposed(monkeypatch):
