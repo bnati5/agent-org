@@ -6,10 +6,12 @@ import re
 import urllib.error
 import urllib.request
 from typing import Any
+from uuid import UUID
 
 
 DEFAULT_ORG_CONTROL_URL = "http://127.0.0.1:8000"
 TOKEN_HEADER = "X-Agent-Org-Token"
+HUMAN_TOKEN_HEADER = "X-Agent-Org-Human-Token"
 SAFE_ERROR_LIMIT = 240
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
@@ -77,6 +79,26 @@ def _safe_org_response(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _http_call(method: str, url: str, payload: dict | None = None, extra_headers: dict | None = None) -> dict:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    token = _env("AGENT_ORG_CONTROL_TOKEN")
+    if token:
+        headers[TOKEN_HEADER] = token
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=_timeout_seconds()) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"org-control returned HTTP {error.code}") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"org-control is unreachable: {_safe_error(error)}") from error
+
+
 def _post_org_request(message: str, department: str | None = None, source: str | None = None) -> dict[str, Any]:
     clean_message = message.strip()
     if not clean_message:
@@ -133,11 +155,125 @@ def _format_response(data: dict[str, Any]) -> str:
     return "\n".join(lines).strip()
 
 
+def _format_action_line(action: dict[str, Any]) -> str:
+    short_id = str(action.get("action_id", ""))[:8]
+    action_type = str(action.get("action_type", ""))
+    target = str(action.get("target", ""))
+    if len(target) > 50:
+        target = f"{target[:47]}..."
+    description = str(action.get("description", "")).strip()
+    if len(description) > 80:
+        description = f"{description[:77]}..."
+    return f"[{short_id}] {action_type} {target}\n  {description}"
+
+
+def _handle_org_propose(args: str) -> str:
+    parts = args.split(None, 2)
+    if len(parts) < 3:
+        return "usage: /org propose <action_type> <target> <description>"
+    action_type, target, description = parts
+    try:
+        action = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/actions/propose",
+            payload={
+                "action_type": action_type,
+                "target": target,
+                "description": description,
+                "risk": "low" if action_type == "browser_read" else "medium",
+            },
+        )
+        decision = action.get("decision") or {}
+        if not decision.get("allowed", False):
+            return f"proposal blocked: {decision.get('reason', 'unknown')}"
+        short_id = str(action.get("action_id", ""))[:8]
+        full_id = str(action.get("action_id", ""))
+        return f"proposed [{short_id}] {action_type} {target}\nstatus: {action.get('status')}\nuse /approve {full_id} to execute"
+    except Exception as error:
+        return f"propose failed: {_safe_error(error)}"
+
+
 def _handle_org_command(raw_args: str) -> str:
     try:
+        stripped = raw_args.strip()
+        if stripped.lower().startswith("propose "):
+            return _handle_org_propose(stripped[len("propose "):].strip())
         return _format_response(_post_org_request(raw_args))
     except Exception as error:
         return f"org-control request failed: {_safe_error(error)}"
+
+
+def _handle_actions_command(raw_args: str) -> str:
+    del raw_args
+    try:
+        data = _http_call("GET", f"{_org_control_url()}/v1/actions")
+        proposed = [a for a in (data.get("actions") or []) if a.get("status") == "proposed"]
+        if not proposed:
+            return "no pending proposed actions"
+        lines = [f"pending actions ({len(proposed)}):"]
+        for action in proposed:
+            lines.append(_format_action_line(action))
+        return "\n".join(lines)
+    except Exception as error:
+        return f"actions command failed: {_safe_error(error)}"
+
+
+def _validate_action_id(raw_id: str) -> str | None:
+    try:
+        return str(UUID(raw_id.strip()))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _handle_approve_command(raw_args: str) -> str:
+    action_id = _validate_action_id(raw_args)
+    if not action_id:
+        return "usage: /approve <action_id> (action_id must be a UUID)"
+    human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
+    if not human_token:
+        return "AGENT_ORG_CONTROL_HUMAN_TOKEN is not configured; approval not available"
+    base = _org_control_url()
+    try:
+        action = _http_call(
+            "POST",
+            f"{base}/v1/actions/{action_id}/approve",
+            payload={"actor": "human", "reason": "approved via telegram"},
+            extra_headers={HUMAN_TOKEN_HEADER: human_token},
+        )
+        if action.get("status") != "approved":
+            return f"approve blocked: {(action.get('decision') or {}).get('reason', 'unknown')}"
+        action_type = str(action.get("action_type", ""))
+        target = str(action.get("target", ""))
+        if action_type == "browser_read" and target == "agent-org://local-test-page":
+            result = _http_call("POST", f"{base}/v1/actions/{action_id}/execute", payload={"actor": "hermes"})
+            output = result.get("output") or {}
+            title = str(output.get("title", ""))
+            text = str(output.get("text", ""))
+            return f"executed: {title}\n{text}"
+        short_id = str(action.get("action_id", ""))[:8]
+        return (
+            f"approved [{short_id}] {action_type} {target}\n"
+            f"status: {action.get('status')}\n"
+            "approval recorded; no executor yet for this action type"
+        )
+    except Exception as error:
+        return f"approve failed: {_safe_error(error)}"
+
+
+def _handle_deny_command(raw_args: str) -> str:
+    action_id = _validate_action_id(raw_args)
+    if not action_id:
+        return "usage: /deny <action_id> (action_id must be a UUID)"
+    try:
+        action = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/actions/{action_id}/reject",
+            payload={"actor": "human", "reason": "denied via telegram"},
+        )
+        short_id = str(action.get("action_id", action_id))[:8]
+        return f"denied [{short_id}] status: {action.get('status')}"
+    except Exception as error:
+        return f"deny failed: {_safe_error(error)}"
 
 
 def _handle_agentorg_request(params: dict[str, Any], **kwargs):
@@ -209,6 +345,21 @@ def register(ctx):
     ctx.register_command(
         "org",
         handler=_handle_org_command,
-        description="Send a request through org-control.",
+        description="Send a request through org-control. Use 'propose <type> <target> <desc>' to propose an action.",
+    )
+    ctx.register_command(
+        "actions",
+        handler=_handle_actions_command,
+        description="List pending proposed actions waiting for approval.",
+    )
+    ctx.register_command(
+        "approve",
+        handler=_handle_approve_command,
+        description="Approve a proposed action by ID. Executes immediately if it is a browser_read action.",
+    )
+    ctx.register_command(
+        "deny",
+        handler=_handle_deny_command,
+        description="Deny a proposed action by ID.",
     )
     ctx.register_hook("pre_tool_call", _block_non_org_tools_in_telegram)

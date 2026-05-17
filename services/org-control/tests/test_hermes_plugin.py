@@ -31,6 +31,15 @@ class FakeResponse:
         return json.dumps(self.body).encode("utf-8")
 
 
+def make_urlopen_sequence(*bodies: dict):
+    responses = iter(bodies)
+
+    def fake_urlopen(request, timeout):
+        return FakeResponse(next(responses))
+
+    return fake_urlopen
+
+
 def test_org_command_posts_to_org_control_and_drops_handoffs(monkeypatch):
     plugin = load_plugin()
     captured = {}
@@ -125,3 +134,327 @@ def test_tool_guard_does_not_block_non_telegram_context():
     )
 
     assert decision is None
+
+
+# Phase 0F: /actions, /approve, /deny command tests
+
+
+_SAMPLE_PROPOSED_ACTION = {
+    "action_id": "aaaaaaaa-0000-0000-0000-000000000001",
+    "request_id": "req-phase0f",
+    "created_at": "2026-05-17T00:00:00Z",
+    "updated_at": "2026-05-17T00:00:00Z",
+    "status": "proposed",
+    "proposer": "hermes",
+    "department": "phase0f",
+    "action_type": "browser_read",
+    "target": "agent-org://local-test-page",
+    "description": "Read the local test page.",
+    "risk": "low",
+    "decision": {"allowed": True, "reason": "local browser-read test action is allowlisted", "required_approval_level": None},
+    "payload": {},
+    "result": None,
+}
+
+_SAMPLE_APPROVED_ACTION = {
+    **_SAMPLE_PROPOSED_ACTION,
+    "status": "approved",
+    "decision": {"allowed": True, "reason": "approved via telegram", "required_approval_level": None},
+}
+
+_SAMPLE_EXECUTED_RESULT = {
+    "action": {
+        **_SAMPLE_APPROVED_ACTION,
+        "status": "executed",
+        "result": {"title": "Agent Org Local Test Page", "text": "This is a harmless local browser-read target for Phase 0E.", "url": "agent-org://local-test-page"},
+    },
+    "output": {
+        "title": "Agent Org Local Test Page",
+        "text": "This is a harmless local browser-read target for Phase 0E.",
+        "url": "agent-org://local-test-page",
+    },
+}
+
+_SAMPLE_MESSAGE_SEND_ACTION = {
+    **_SAMPLE_PROPOSED_ACTION,
+    "action_id": "bbbbbbbb-0000-0000-0000-000000000002",
+    "action_type": "message_send",
+    "target": "telegram:user",
+    "risk": "medium",
+    "decision": {"allowed": True, "reason": "message_send requires explicit human approval", "required_approval_level": "human"},
+}
+
+_SAMPLE_APPROVED_MESSAGE_SEND = {
+    **_SAMPLE_MESSAGE_SEND_ACTION,
+    "status": "approved",
+    "decision": {"allowed": True, "reason": "approved via telegram", "required_approval_level": None},
+}
+
+
+def test_org_propose_subcommand_creates_action(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_PROPOSED_ACTION)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("propose browser_read agent-org://local-test-page Read the local test page.")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/actions/propose"
+    assert captured["method"] == "POST"
+    assert captured["payload"]["action_type"] == "browser_read"
+    assert captured["payload"]["target"] == "agent-org://local-test-page"
+    assert "proposed" in result
+    assert "aaaaaaaa" in result
+
+
+def test_org_propose_blocked_action_returns_reason(monkeypatch):
+    plugin = load_plugin()
+    blocked = {
+        **_SAMPLE_PROPOSED_ACTION,
+        "status": "blocked",
+        "decision": {"allowed": False, "reason": "action type is not allowlisted", "required_approval_level": "org_control"},
+    }
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(blocked))
+
+    result = plugin._handle_org_command("propose wire_money bank Move funds.")
+
+    assert "blocked" in result
+    assert "allowlisted" in result
+
+
+def test_org_propose_missing_args_returns_usage():
+    plugin = load_plugin()
+
+    result = plugin._handle_org_command("propose browser_read")
+
+    assert "usage" in result.lower()
+
+
+def test_actions_command_lists_pending_proposed(monkeypatch):
+    plugin = load_plugin()
+
+    list_response = {
+        "actions": [
+            _SAMPLE_PROPOSED_ACTION,
+            {**_SAMPLE_PROPOSED_ACTION, "action_id": "cccccccc-0000-0000-0000-000000000003", "status": "executed"},
+        ]
+    }
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(list_response))
+
+    result = plugin._handle_actions_command("")
+
+    assert "aaaaaaaa" in result
+    assert "cccccccc" not in result
+    assert "pending" in result
+    assert "browser_read" in result
+
+
+def test_actions_command_returns_empty_message_when_none_pending(monkeypatch):
+    plugin = load_plugin()
+
+    list_response = {
+        "actions": [
+            {**_SAMPLE_PROPOSED_ACTION, "status": "executed"},
+        ]
+    }
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(list_response))
+
+    result = plugin._handle_actions_command("")
+
+    assert "no pending" in result
+
+
+def test_approve_command_approves_and_executes_browser_read(monkeypatch):
+    plugin = load_plugin()
+    captured_urls = []
+
+    def fake_urlopen(request, timeout):
+        captured_urls.append(request.full_url)
+        if "approve" in request.full_url:
+            return FakeResponse(_SAMPLE_APPROVED_ACTION)
+        return FakeResponse(_SAMPLE_EXECUTED_RESULT)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_approve_command("aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert any("approve" in u for u in captured_urls)
+    assert any("execute" in u for u in captured_urls)
+    assert "Agent Org Local Test Page" in result
+    assert "harmless" in result
+
+
+def test_approve_command_sends_human_token_header(monkeypatch):
+    plugin = load_plugin()
+    captured_headers = {}
+
+    def fake_urlopen(request, timeout):
+        captured_headers.update(dict(request.header_items()))
+        if "approve" in request.full_url:
+            return FakeResponse(_SAMPLE_APPROVED_ACTION)
+        return FakeResponse(_SAMPLE_EXECUTED_RESULT)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "my-human-token")
+    monkeypatch.setenv("AGENT_ORG_CONTROL_TOKEN", "my-gateway-token")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    plugin._handle_approve_command("aaaaaaaa-0000-0000-0000-000000000001")
+
+    header_keys_lower = {k.lower() for k in captured_headers}
+    assert "x-agent-org-human-token" in header_keys_lower
+    assert "x-agent-org-token" in header_keys_lower
+
+
+def test_approve_command_records_approval_for_high_risk_action(monkeypatch):
+    plugin = load_plugin()
+    captured_urls = []
+
+    def fake_urlopen(request, timeout):
+        captured_urls.append(request.full_url)
+        return FakeResponse(_SAMPLE_APPROVED_MESSAGE_SEND)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_approve_command("bbbbbbbb-0000-0000-0000-000000000002")
+
+    assert len(captured_urls) == 1
+    assert "approved" in result
+    assert "no executor" in result
+
+
+def test_approve_command_fails_gracefully_without_human_token(monkeypatch):
+    plugin = load_plugin()
+
+    monkeypatch.delenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", raising=False)
+
+    result = plugin._handle_approve_command("aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert "AGENT_ORG_CONTROL_HUMAN_TOKEN" in result
+    assert "not configured" in result
+
+
+def test_approve_command_returns_usage_when_no_action_id():
+    plugin = load_plugin()
+
+    result = plugin._handle_approve_command("")
+
+    assert "usage" in result.lower()
+
+
+def test_approve_command_returns_block_reason_when_approve_fails(monkeypatch):
+    plugin = load_plugin()
+    rejected_approval = {
+        **_SAMPLE_PROPOSED_ACTION,
+        "status": "proposed",
+        "decision": {"allowed": False, "reason": "cannot approve action with status executed", "required_approval_level": "human"},
+    }
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(rejected_approval))
+
+    result = plugin._handle_approve_command("aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert "blocked" in result
+    assert "cannot approve" in result
+
+
+def test_deny_command_rejects_action(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        rejected = {**_SAMPLE_PROPOSED_ACTION, "status": "rejected"}
+        return FakeResponse(rejected)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_deny_command("aaaaaaaa-0000-0000-0000-000000000001")
+
+    assert "reject" in captured["url"]
+    assert captured["payload"]["actor"] == "human"
+    assert captured["payload"]["reason"] == "denied via telegram"
+    assert "denied" in result
+    assert "rejected" in result
+
+
+def test_deny_command_returns_usage_when_no_action_id():
+    plugin = load_plugin()
+
+    result = plugin._handle_deny_command("")
+
+    assert "usage" in result.lower()
+
+
+def test_approve_command_rejects_non_uuid_action_id():
+    plugin = load_plugin()
+
+    for bad_id in ("../v1/org/request", "not-a-uuid", "'; DROP TABLE actions; --"):
+        result = plugin._handle_approve_command(bad_id)
+        assert "usage" in result.lower(), f"expected usage error for bad_id={bad_id!r}"
+
+
+def test_deny_command_rejects_non_uuid_action_id():
+    plugin = load_plugin()
+
+    for bad_id in ("../v1/org/request", "not-a-uuid"):
+        result = plugin._handle_deny_command(bad_id)
+        assert "usage" in result.lower(), f"expected usage error for bad_id={bad_id!r}"
+
+
+def test_full_propose_list_approve_execute_cycle(monkeypatch):
+    plugin = load_plugin()
+
+    list_response = {"actions": [_SAMPLE_PROPOSED_ACTION]}
+    action_id = _SAMPLE_PROPOSED_ACTION["action_id"]
+    call_log = []
+
+    def fake_urlopen(request, timeout):
+        url = request.full_url
+        call_log.append(url)
+        if url.endswith("/v1/actions/propose"):
+            return FakeResponse(_SAMPLE_PROPOSED_ACTION)
+        if url.endswith("/v1/actions"):
+            return FakeResponse(list_response)
+        if "approve" in url:
+            return FakeResponse(_SAMPLE_APPROVED_ACTION)
+        if "execute" in url:
+            return FakeResponse(_SAMPLE_EXECUTED_RESULT)
+        raise RuntimeError(f"unexpected url: {url}")
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    propose_result = plugin._handle_org_command(
+        "propose browser_read agent-org://local-test-page Read the local test page."
+    )
+    assert "proposed" in propose_result
+
+    actions_result = plugin._handle_actions_command("")
+    assert "aaaaaaaa" in actions_result
+    assert "pending" in actions_result
+
+    approve_result = plugin._handle_approve_command(action_id)
+    assert "Agent Org Local Test Page" in approve_result
+
+    assert any("propose" in u for u in call_log)
+    assert any("approve" in u for u in call_log)
+    assert any("execute" in u for u in call_log)
