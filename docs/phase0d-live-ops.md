@@ -94,7 +94,7 @@ Require Telegram env keys:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireTelegramEnv
 ```
 
-Require the Hermes gateway service to be active:
+Require the Hermes gateway runtime to be active. In WSL2, current Hermes may report this as a manual gateway process instead of a user systemd service:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps1 -RequireGatewayActive
@@ -121,10 +121,24 @@ Inside WSL2:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 hermes gateway setup
-hermes gateway
+hermes gateway run
 ```
 
-After foreground testing works, install and start the user service:
+Current Hermes often recommends manual gateway mode for WSL2. For persistence across terminal closes, run it in `tmux` or `screen`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+tmux new -s hermes-gateway
+hermes gateway run
+```
+
+Detach from tmux with `Ctrl+b`, then `d`. Reattach with:
+
+```bash
+tmux attach -t hermes-gateway
+```
+
+If user systemd works in your WSL2 session, install and start the user service:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -177,6 +191,17 @@ hermes gateway stop
 hermes gateway start
 hermes gateway status
 ```
+
+For manual WSL2 gateway mode:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+tmux kill-session -t hermes-gateway
+tmux new -s hermes-gateway
+hermes gateway run
+```
+
+Detach from tmux with `Ctrl+b`, then `d`.
 
 PowerShell:
 
