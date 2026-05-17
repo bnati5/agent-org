@@ -568,7 +568,7 @@ print(f"hermes_telegram_restricted={'true' if restricted else 'false'}")
     }
 }
 
-Invoke-Step "Hermes gateway service status" {
+Invoke-Step "Hermes gateway runtime status" {
     $serviceScript = @'
 set -euo pipefail
 pid1="$(ps -p 1 -o comm= 2>/dev/null || true)"
@@ -577,21 +577,42 @@ enabled="$(systemctl --user is-enabled hermes-gateway 2>/dev/null || true)"
 active="$(systemctl --user is-active hermes-gateway 2>/dev/null || true)"
 echo "hermes_gateway_enabled=${enabled:-unknown}"
 echo "hermes_gateway_active=${active:-unknown}"
+status_output=""
+if [ -x "$HOME/.hermes/hermes-agent/venv/bin/python" ] && [ -d "$HOME/.hermes/hermes-agent" ]; then
+  status_output="$(cd "$HOME/.hermes/hermes-agent" && ./venv/bin/python -m hermes_cli.main gateway status 2>/dev/null || true)"
+fi
+if ! printf "%s\n" "$status_output" | grep -q "Gateway is running" && command -v hermes >/dev/null 2>&1; then
+  status_output="$(hermes gateway status 2>/dev/null || true)"
+fi
+if ! printf "%s\n" "$status_output" | grep -q "Gateway is running" && [ -x "$HOME/.local/bin/hermes" ]; then
+  status_output="$("$HOME/.local/bin/hermes" gateway status 2>/dev/null || true)"
+fi
+if printf "%s\n" "$status_output" | grep -q "Gateway is running"; then
+  echo "hermes_gateway_manual_running=true"
+else
+  echo "hermes_gateway_manual_running=false"
+fi
 '@
     $result = Invoke-WslScript $serviceScript
     if ($result.ExitCode -ne 0) {
-        Fail "Hermes gateway service status check failed"
+        Fail "Hermes gateway runtime status check failed"
     }
     foreach ($line in $result.Output) {
         Write-Host $line
     }
     $activeLine = @($result.Output | Where-Object { $_ -like "hermes_gateway_active=*" }) | Select-Object -First 1
     $activeValue = ($activeLine -replace "^hermes_gateway_active=", "").Trim()
-    if ($RequireGatewayActive -and $activeValue -ne "active") {
-        Fail "Hermes gateway service is not active. Run hermes gateway install, then hermes gateway start inside WSL2."
+    $manualLine = @($result.Output | Where-Object { $_ -like "hermes_gateway_manual_running=*" }) | Select-Object -First 1
+    $manualValue = ($manualLine -replace "^hermes_gateway_manual_running=", "").Trim()
+    $gatewayRunning = $activeValue -eq "active" -or $manualValue -eq "true"
+    if ($RequireGatewayActive -and -not $gatewayRunning) {
+        Fail "Hermes gateway is not running. In WSL2, run hermes gateway run in a persistent terminal, tmux, or screen, or install a working systemd service."
     }
-    if (-not $RequireGatewayActive -and $activeValue -ne "active") {
+    if (-not $RequireGatewayActive -and -not $gatewayRunning) {
         Write-Host "Hermes gateway is not active. Start it before live Telegram acceptance."
+    }
+    if ($RequireGatewayActive -and $manualValue -eq "true" -and $activeValue -ne "active") {
+        Write-Host "Hermes gateway is running manually, which current Hermes recommends for WSL."
     }
 }
 
