@@ -1,0 +1,23 @@
+# Gemini Code Assist context exclusion.
+# Keep local secrets, caches, runtime logs, and generated state out of model context.
+
+.git/
+.env
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+
+runtime/
+.venv/
+services/org-control/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+dist/
+build/
+node_modules/
+.claude/

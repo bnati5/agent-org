@@ -35,6 +35,14 @@ Continuation docs:
 - [docs/github-ops.md](docs/github-ops.md)
 - [docs/agent-handoff.md](docs/agent-handoff.md)
 
+## Antigravity
+
+Open `C:\Projects\agent-org`, not `C:\Projects`.
+
+Antigravity and Gemini-based tools should read `GEMINI.md`, then follow `AGENTS.md` as the authoritative repo instructions. Context exclusion files are tracked as `.aiexclude`, `.geminiignore`, and `.antigravityignore` so local secrets, runtime logs, caches, and virtual environments stay out of agent context.
+
+See [docs/antigravity.md](docs/antigravity.md).
+
 ## Hardening
 
 Run the full hardening verification from the repo root:
