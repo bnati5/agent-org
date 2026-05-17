@@ -30,10 +30,12 @@ Blocked:
 1. Read-only: inspect allowed local and public data only.
 2. Draft: produce plans, summaries, and queued proposals only.
 3. Sandbox: write only inside approved sandbox paths.
-4. Supervised external: external actions only after policy and approval.
-5. Bounded autonomous: recurring low-risk actions only after explicit approval.
+4. Supervised external: external actions after policy and approval.
+5. Bounded autonomous: recurring or bounded low-risk actions after the task class earns trust.
 
 Phase 0 defaults to levels 1 and 2 only.
+
+Phase 0E starts adding levels 3 and 4 for personal automation. Level 5 is allowed only per task class, with a tool allowlist, domain allowlist, action budget, and audit trail.
 
 ## Audit policy
 
@@ -62,3 +64,11 @@ Phase 0 defaults to levels 1 and 2 only.
 ## Future approval workflow
 
 Vikunja and Telegram will provide human approval later. Until then, policy returns `required_approval_level` and blocks the action.
+
+## Personal autonomy guardrails
+
+- Browser automation should use a separate automation profile when possible.
+- External writes are logged as actions with request IDs.
+- Purchases, payments, subscriptions, financial trades, public posts, irreversible deletes, and messages to real people require approval until the exact workflow is promoted.
+- Agents must not bypass CAPTCHAs, paywalls, bans, rate limits, or platform anti-abuse systems.
+- Secrets stay in local env files or provider credential stores, not in prompts or audit logs.
