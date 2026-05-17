@@ -1,0 +1,23 @@
+# Gemini CLI context exclusion.
+# Mirrors .aiexclude for local agent hygiene.
+
+.git/
+.env
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+
+runtime/
+.venv/
+services/org-control/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+dist/
+build/
+node_modules/
+.claude/
