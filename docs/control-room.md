@@ -41,7 +41,7 @@ npm install
 npm run dev
 ```
 
-Dev mode also binds to `127.0.0.1:3000` and proxies `/api` to `org-control` on `127.0.0.1:8000`.
+Dev mode also binds to `127.0.0.1:3000` and proxies only allowlisted `/api/...` paths to `org-control` on `127.0.0.1:8000`.
 
 ## Trusted Local Access
 
@@ -52,10 +52,28 @@ Rules:
 - Tokens are not stored in source code.
 - Tokens are not committed in env files.
 - Tokens are not stored in browser `localStorage`.
-- The browser calls `/api/*` without auth headers.
+- The browser calls only allowlisted `/api/...` routes without auth headers.
 - The Docker proxy adds `X-Agent-Org-Token` before forwarding to `org-control`.
 - The Docker proxy adds `X-Agent-Org-Human-Token` only for the approve endpoint.
 - If the API returns 401, run token setup and rebuild the stack.
+
+## Control Room API Allowlist
+
+The Docker proxy exposes only these browser-facing API paths:
+
+- `GET /api/health`
+- `GET /api/models`
+- `GET /api/actions`
+- `POST /api/actions/propose`
+- `GET /api/actions/{action_id}`
+- `POST /api/actions/{action_id}/approve`
+- `POST /api/actions/{action_id}/reject`
+- `POST /api/actions/{action_id}/execute`
+- `GET /api/audit/{request_id}`
+- `POST /api/org/request`
+- `POST /api/org/agent-message`
+
+Everything else under `/api/` returns `404`. Do not widen this list without a reviewed architecture decision. The frontend may render status and collect operator input, but `org-control` remains the policy, audit, and execution boundary.
 
 Run this if the trusted proxy token is missing:
 
@@ -69,11 +87,11 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 ## What It Can Do Now
 
 - Show `org-control` health.
-- Show configured model aliases from `/v1/models`.
+- Show configured model aliases from `/api/models`.
 - Chat with `org-control` and show manager plus worker summaries.
 - Explain the current agent roles so the operator knows what each part does.
-- Create proposed actions through `POST /v1/actions/propose`.
-- List pending proposed actions from `/v1/actions`.
+- Create proposed actions through `POST /api/actions/propose`.
+- List pending proposed actions from `/api/actions`.
 - Approve or deny pending actions.
 - Execute an approved action when `org-control` has a safe executor for it.
 - Summarize current action work by status and show recent items.
@@ -102,7 +120,7 @@ The expected result is the local test page title and text.
 
 ## Self Repair Boundary
 
-The Control Room now shows repair hints when `/health` or `/v1/models` fails. It does not run repair commands by itself yet. A real self-repair button needs a backend action executor with policy checks, audit records, and a limited command allowlist.
+The Control Room now shows repair hints when `/api/health` or `/api/models` fails. It does not run repair commands by itself yet. A real self-repair button needs a backend action executor with policy checks, audit records, and a limited command allowlist.
 
 Current manual repair checks:
 

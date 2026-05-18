@@ -1,10 +1,79 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
+function splitPathAndQuery(rawPath: string) {
+  const queryIndex = rawPath.indexOf("?");
+  if (queryIndex === -1) {
+    return { pathname: rawPath, query: "" };
+  }
+  return { pathname: rawPath.slice(0, queryIndex), query: rawPath.slice(queryIndex) };
+}
+
+function isAllowedApiPath(rawPath = "") {
+  const { pathname } = splitPathAndQuery(rawPath);
+  return (
+    pathname === "/api/health" ||
+    pathname === "/api/models" ||
+    pathname === "/api/actions" ||
+    pathname === "/api/actions/propose" ||
+    /^\/api\/actions\/[^/]+$/.test(pathname) ||
+    /^\/api\/actions\/[^/]+\/(approve|reject|execute)$/.test(pathname) ||
+    /^\/api\/audit\/[^/]+$/.test(pathname) ||
+    pathname === "/api/org/request" ||
+    pathname === "/api/org/agent-message"
+  );
+}
+
+function rewriteApiPath(rawPath: string) {
+  const { pathname, query } = splitPathAndQuery(rawPath);
+  if (pathname === "/api/health") {
+    return `/health${query}`;
+  }
+  if (pathname === "/api/models") {
+    return `/v1/models${query}`;
+  }
+  if (pathname === "/api/actions") {
+    return `/v1/actions${query}`;
+  }
+  if (pathname === "/api/actions/propose") {
+    return `/v1/actions/propose${query}`;
+  }
+  if (pathname.startsWith("/api/actions/")) {
+    return `${pathname.replace(/^\/api\/actions/, "/v1/actions")}${query}`;
+  }
+  if (pathname.startsWith("/api/audit/")) {
+    return `${pathname.replace(/^\/api\/audit/, "/v1/audit")}${query}`;
+  }
+  if (pathname === "/api/org/request") {
+    return `/v1/org/request${query}`;
+  }
+  if (pathname === "/api/org/agent-message") {
+    return `/v1/org/agent-message${query}`;
+  }
+  return "/__blocked__";
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, "../..", "");
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        name: "agent-org-api-allowlist",
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = req.url || "";
+            if ((url === "/api" || url.startsWith("/api/")) && !isAllowedApiPath(url)) {
+              res.statusCode = 404;
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ detail: "Control Room API path is not allowlisted" }));
+              return;
+            }
+            next();
+          });
+        },
+      },
+    ],
     server: {
       host: "127.0.0.1",
       port: 3000,
@@ -12,11 +81,11 @@ export default defineConfig(({ mode }) => {
         "/api": {
           target: "http://127.0.0.1:8000",
           changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api/, ""),
+          rewrite: rewriteApiPath,
           configure: (proxy) => {
             proxy.on("proxyReq", (proxyReq, req) => {
               proxyReq.setHeader("X-Agent-Org-Token", env.ORG_CONTROL_GATEWAY_TOKEN || "");
-              if (req.url?.match(/^\/api\/v1\/actions\/[^/]+\/approve$/)) {
+              if (req.url?.match(/^\/api\/actions\/[^/]+\/approve$/)) {
                 proxyReq.setHeader("X-Agent-Org-Human-Token", env.HUMAN_APPROVAL_TOKEN || "");
               }
             });

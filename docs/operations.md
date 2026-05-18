@@ -69,7 +69,7 @@ docker compose up -d --build
 Start-Process http://127.0.0.1:3000
 ```
 
-Use Telegram for fast phone commands. Use the Control Room for dashboards, chat, action creation, approvals, repair hints, and audit inspection. The browser does not ask for tokens. The Control Room Docker proxy reads the local `.env` values for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN`. It injects the gateway token for `/api/*` and injects the human approval token only for the approve endpoint.
+Use Telegram for fast phone commands. Use the Control Room for dashboards, chat, action creation, approvals, repair hints, and audit inspection. The browser does not ask for tokens. The Control Room Docker proxy reads the local `.env` values for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN`. It injects the gateway token only for allowlisted `/api/...` routes and injects the human approval token only for the approve endpoint.
 
 See [control-room.md](control-room.md).
 

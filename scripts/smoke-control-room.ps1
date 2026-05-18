@@ -17,6 +17,26 @@ function Invoke-Step {
     & $Script
 }
 
+function Assert-HttpStatus {
+    param(
+        [string]$Uri,
+        [int]$ExpectedStatus
+    )
+
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri $Uri -TimeoutSec 10
+        if ($response.StatusCode -ne $ExpectedStatus) {
+            Fail "Expected HTTP $ExpectedStatus from $Uri but got $($response.StatusCode)"
+        }
+    }
+    catch {
+        $statusCode = $_.Exception.Response.StatusCode.value__
+        if ($statusCode -ne $ExpectedStatus) {
+            Fail "Expected HTTP $ExpectedStatus from $Uri but got $statusCode"
+        }
+    }
+}
+
 Invoke-Step "Control Room page" {
     $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:3000/" -TimeoutSec 10
     if ($response.StatusCode -ne 200) {
@@ -39,13 +59,16 @@ Invoke-Step "Control Room API proxy" {
         }
     }
 
-    $models = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/v1/models" -TimeoutSec 10
+    $models = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/models" -TimeoutSec 10
     $modelIds = @($models | ForEach-Object { $_.id })
     foreach ($expected in @("agentorg-default", "agentorg-reason", "agentorg-code")) {
         if ($modelIds -notcontains $expected) {
             Fail "Missing model alias through Control Room proxy: $expected"
         }
     }
+
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/v1/models" -ExpectedStatus 404
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/not-allowlisted" -ExpectedStatus 404
 }
 
 Invoke-Step "Control Room org request path" {
@@ -56,7 +79,7 @@ Invoke-Step "Control Room org request path" {
         message = "Run Control Room smoke test."
     } | ConvertTo-Json
 
-    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/v1/org/request" -ContentType "application/json" -Body $requestBody -TimeoutSec 20
+    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/org/request" -ContentType "application/json" -Body $requestBody -TimeoutSec 20
     if (-not $response.request_id -or $response.manager -ne "executive_manager") {
         Fail "Control Room org request did not return the executive manager"
     }
@@ -67,7 +90,7 @@ Invoke-Step "Control Room org request path" {
         }
     }
 
-    $audit = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/v1/audit/$($response.request_id)" -TimeoutSec 10
+    $audit = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/audit/$($response.request_id)" -TimeoutSec 10
     $eventTypes = @($audit.records | ForEach-Object { $_.event_type })
     foreach ($expectedEvent in @("manager_handoff", "worker_return")) {
         if ($eventTypes -notcontains $expectedEvent) {
@@ -86,7 +109,7 @@ Invoke-Step "Control Room approval path" {
         risk = "low"
     } | ConvertTo-Json
 
-    $action = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/v1/actions/propose" -ContentType "application/json" -Body $actionBody -TimeoutSec 10
+    $action = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/actions/propose" -ContentType "application/json" -Body $actionBody -TimeoutSec 10
     if (-not $action.action_id -or $action.status -ne "proposed") {
         Fail "Control Room action proposal failed"
     }
@@ -95,12 +118,12 @@ Invoke-Step "Control Room approval path" {
         actor = "human"
         reason = "control room smoke"
     } | ConvertTo-Json
-    $approved = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/v1/actions/$($action.action_id)/approve" -ContentType "application/json" -Body $approvalBody -TimeoutSec 10
+    $approved = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/actions/$($action.action_id)/approve" -ContentType "application/json" -Body $approvalBody -TimeoutSec 10
     if ($approved.status -ne "approved") {
         Fail "Control Room action approval failed"
     }
 
-    $execution = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/v1/actions/$($action.action_id)/execute" -ContentType "application/json" -Body '{"actor":"control_room"}' -TimeoutSec 10
+    $execution = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/actions/$($action.action_id)/execute" -ContentType "application/json" -Body '{"actor":"control_room"}' -TimeoutSec 10
     if ($execution.action.status -ne "executed" -or $execution.output.title -ne "Agent Org Local Test Page") {
         Fail "Control Room action execution failed"
     }
