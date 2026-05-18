@@ -39,6 +39,18 @@ Invoke-Step "Python tests" {
     }
 }
 
+Invoke-Step "Control Room frontend checks" {
+    Push-Location "apps/control-room"
+    try {
+        npm ci
+        npm audit --audit-level=high
+        npm run build
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 Invoke-Step "No em dash scan" {
     $emDash = [string][char]0x2014
     rg $emDash -n . --glob "!services/org-control/.venv/**" --glob "!runtime/**" --glob "!.git/**" | Out-String | ForEach-Object {
@@ -118,8 +130,15 @@ Invoke-Step "API smoke tests" {
     if (-not $gatewayToken) {
         Fail "ORG_CONTROL_GATEWAY_TOKEN is missing. Run scripts\setup-org-control-token.ps1 or use .env.example placeholder for local smoke tests."
     }
+    $humanApprovalToken = Get-DotEnvValue "HUMAN_APPROVAL_TOKEN"
+    if (-not $humanApprovalToken) {
+        Fail "HUMAN_APPROVAL_TOKEN is missing. Run scripts\setup-org-control-token.ps1 or use .env.example placeholder for local smoke tests."
+    }
     $headers = @{}
     $headers["X-Agent-Org-Token"] = $gatewayToken
+    $humanHeaders = @{}
+    $humanHeaders["X-Agent-Org-Token"] = $gatewayToken
+    $humanHeaders["X-Agent-Org-Human-Token"] = $humanApprovalToken
 
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 5
     if ($health.status -ne "ok") {
@@ -155,6 +174,14 @@ Invoke-Step "API smoke tests" {
     $action = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/actions/propose" -Headers $headers -ContentType "application/json" -Body $actionBody -TimeoutSec 5
     if (-not $action.action_id -or $action.status -ne "proposed") {
         Fail "Action proposal smoke test failed"
+    }
+    $approvalBody = @{
+        actor = "human"
+        reason = "verify smoke"
+    } | ConvertTo-Json
+    $approved = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/actions/$($action.action_id)/approve" -Headers $humanHeaders -ContentType "application/json" -Body $approvalBody -TimeoutSec 5
+    if ($approved.status -ne "approved") {
+        Fail "Action approval smoke test failed"
     }
     $execution = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/actions/$($action.action_id)/execute" -Headers $headers -ContentType "application/json" -Body '{"actor":"org_control"}' -TimeoutSec 5
     if ($execution.action.status -ne "executed" -or $execution.output.title -ne "Agent Org Local Test Page") {

@@ -36,6 +36,7 @@ docker compose down
 ```powershell
 docker compose logs -f org-control
 docker compose logs -f litellm
+docker compose logs -f control-room
 ```
 
 ## Health
@@ -44,6 +45,27 @@ docker compose logs -f litellm
 curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl http://127.0.0.1:4000/health/readiness
+curl http://127.0.0.1:3000/
+```
+
+## Local Control Room
+
+Start the Docker stack and open the localhost UI:
+
+```powershell
+cd C:\Projects\agent-org
+docker compose up -d --build
+Start-Process http://127.0.0.1:3000
+```
+
+Use Telegram for fast phone commands. Use the Control Room for dashboards, approvals, and audit inspection. The browser form needs the local `.env` values for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN`. The human approval token is only sent on approval calls.
+
+See [control-room.md](control-room.md).
+
+Smoke test the Control Room page, API proxy, and approval path:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-control-room.ps1
 ```
 
 ## Optional LiteLLM/Ollama smoke test

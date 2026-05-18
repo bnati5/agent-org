@@ -15,8 +15,8 @@ def _settings(tmp_path, **overrides):
     return Settings(**values)
 
 
-def test_local_browser_read_action_can_execute_and_audit(tmp_path):
-    app = create_app(_settings(tmp_path))
+def test_local_browser_read_action_requires_approval_then_can_execute_and_audit(tmp_path):
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
     client = TestClient(app)
 
     proposal = client.post(
@@ -36,6 +36,20 @@ def test_local_browser_read_action_can_execute_and_audit(tmp_path):
     action = proposal.json()
     assert action["status"] == "proposed"
     assert action["decision"]["allowed"] is True
+
+    blocked = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert blocked.status_code == 200
+    assert blocked.json()["output"] is None
+    assert blocked.json()["action"]["status"] == "proposed"
+    assert blocked.json()["action"]["decision"]["required_approval_level"] == "human"
+
+    approved = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
 
     executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
 
@@ -213,7 +227,7 @@ def test_malformed_action_id_does_not_touch_filesystem(tmp_path):
 
 
 def test_dry_run_does_not_mark_action_executed(tmp_path):
-    app = create_app(_settings(tmp_path))
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
     client = TestClient(app)
 
     action = client.post(
@@ -226,13 +240,20 @@ def test_dry_run_does_not_mark_action_executed(tmp_path):
         },
     ).json()
 
+    approved = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert approved.status_code == 200
+
     dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
     assert dry_run.status_code == 200
-    assert dry_run.json()["action"]["status"] == "proposed"
+    assert dry_run.json()["action"]["status"] == "approved"
     assert dry_run.json()["output"]["dry_run"] is True
 
     fetched = client.get(f"/v1/actions/{action['action_id']}").json()
-    assert fetched["status"] == "proposed"
+    assert fetched["status"] == "approved"
     assert fetched["result"] is None
 
 
@@ -260,7 +281,7 @@ def test_dry_run_denied_action_does_not_mutate_decision(tmp_path):
 
 
 def test_executed_action_cannot_execute_twice(tmp_path):
-    app = create_app(_settings(tmp_path))
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
     client = TestClient(app)
 
     action = client.post(
@@ -272,6 +293,13 @@ def test_executed_action_cannot_execute_twice(tmp_path):
             "risk": "low",
         },
     ).json()
+
+    approved = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert approved.status_code == 200
 
     first = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
     assert first.status_code == 200
