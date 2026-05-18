@@ -24,6 +24,17 @@ cd C:\Projects\agent-org
 docker compose up -d --build
 ```
 
+## Start At Windows Logon
+
+Install the local startup task:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-startup-task.ps1 -RunAfterInstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-startup-task.ps1
+```
+
+See [startup-automation.md](startup-automation.md).
+
 ## Stop
 
 ```powershell
