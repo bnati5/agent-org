@@ -485,8 +485,8 @@ def test_approve_command_fails_gracefully_without_human_token(monkeypatch):
 
     result = plugin._handle_approve_command("aaaaaaaa-0000-0000-0000-000000000001")
 
-    assert "AGENT_ORG_CONTROL_HUMAN_TOKEN" in result
-    assert "not configured" in result
+    assert "Approval is not configured" in result
+    assert "local token setup script" in result
 
 
 def test_approve_command_returns_usage_when_no_action_id():

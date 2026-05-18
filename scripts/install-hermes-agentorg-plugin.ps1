@@ -39,7 +39,7 @@ if [ -n "$hermes_cmd" ]; then
 else
   echo "Hermes is not installed in WSL2. Install Hermes, then rerun this script to enable the plugin."
 fi
-echo "Set AGENT_ORG_CONTROL_URL and AGENT_ORG_CONTROL_TOKEN in ~/.hermes/.env before live Telegram use."
+echo "If Telegram cannot approve actions, run scripts/setup-org-control-token.ps1 -MirrorToHermes and restart Hermes."
 '@
 
 $TempScript = New-TemporaryFile

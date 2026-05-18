@@ -274,7 +274,7 @@ def _handle_approve_command(raw_args: str) -> str:
             return "usage: /org approve <action_id>"
         human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
         if not human_token:
-            return "AGENT_ORG_CONTROL_HUMAN_TOKEN is not configured; approval not available"
+            return "Approval is not configured on this workstation. Run the local token setup script and restart Hermes."
         base = _org_control_url()
         action = _http_call(
             "POST",

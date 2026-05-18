@@ -23,8 +23,9 @@ Interfaces are transport and presentation layers only. They may collect operator
 - No frontend reads or writes the database, audit log files, action ledger files, runtime files, or model gateway directly.
 - No interface calls external tools directly unless `org-control` has explicitly approved and logged the action.
 - No interface stores tokens in source code or committed environment files.
-- Browser UIs may accept operator-entered tokens at runtime and store them locally only when the operator chooses to do so.
-- Telegram, web UI, CLI, and future surfaces use the same gateway token and human approval token model unless a later reviewed decision replaces it.
+- Browser UIs should not ask the operator to paste local service tokens when a trusted local proxy can inject them server-side.
+- Telegram, web UI, CLI, and future surfaces use the same protected `org-control` token model internally unless a later reviewed decision replaces it.
+- Human-facing surfaces should feel like normal apps. Tokens belong in local runtime config, not in chat messages or browser forms.
 
 ## Rationale
 
