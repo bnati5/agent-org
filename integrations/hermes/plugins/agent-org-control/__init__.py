@@ -224,22 +224,58 @@ def _handle_actions_command(raw_args: str) -> str:
         return f"actions command failed: {_safe_error(error)}"
 
 
+def _first_arg(raw_args: str) -> str:
+    return raw_args.strip().split(None, 1)[0] if raw_args and raw_args.strip() else ""
+
+
 def _validate_action_id(raw_id: str) -> str | None:
     try:
-        return str(UUID(raw_id.strip()))
+        return str(UUID(_first_arg(raw_id)))
     except (ValueError, AttributeError):
         return None
 
 
+def _resolve_action_id(raw_args: str) -> tuple[str | None, str | None]:
+    candidate = _first_arg(raw_args)
+    if not candidate:
+        return None, "missing"
+
+    full_id = _validate_action_id(candidate)
+    if full_id:
+        return full_id, None
+
+    if not re.fullmatch(r"[0-9a-fA-F]{8,}", candidate):
+        return None, "invalid"
+
+    data = _http_call("GET", f"{_org_control_url()}/v1/actions")
+    matches = [
+        str(action.get("action_id", ""))
+        for action in (data.get("actions") or [])
+        if str(action.get("action_id", "")).lower().startswith(candidate.lower())
+    ]
+    matches = [match for match in matches if _validate_action_id(match)]
+    if len(matches) == 1:
+        return matches[0], None
+    if len(matches) > 1:
+        return None, "ambiguous"
+    return None, "not_found"
+
+
 def _handle_approve_command(raw_args: str) -> str:
-    action_id = _validate_action_id(raw_args)
-    if not action_id:
-        return "usage: /org approve <action_id> (action_id must be a UUID)"
-    human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
-    if not human_token:
-        return "AGENT_ORG_CONTROL_HUMAN_TOKEN is not configured; approval not available"
-    base = _org_control_url()
     try:
+        action_id, resolve_error = _resolve_action_id(raw_args)
+        if not action_id:
+            if resolve_error == "missing":
+                return "usage: /org approve <action_id>"
+            if resolve_error == "ambiguous":
+                return "action ID prefix matched more than one action; use the full UUID from /org actions"
+            if resolve_error == "not_found":
+                return "action ID prefix was not found; run /org actions and copy the ID again"
+            return "usage: /org approve <action_id>"
+        human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
+        if not human_token:
+            return "AGENT_ORG_CONTROL_HUMAN_TOKEN is not configured; approval not available"
+        base = _org_control_url()
         action = _http_call(
             "POST",
             f"{base}/v1/actions/{action_id}/approve",
@@ -267,10 +303,16 @@ def _handle_approve_command(raw_args: str) -> str:
 
 
 def _handle_deny_command(raw_args: str) -> str:
-    action_id = _validate_action_id(raw_args)
-    if not action_id:
-        return "usage: /org deny <action_id> (action_id must be a UUID)"
     try:
+        action_id, resolve_error = _resolve_action_id(raw_args)
+        if not action_id:
+            if resolve_error == "missing":
+                return "usage: /org deny <action_id>"
+            if resolve_error == "ambiguous":
+                return "action ID prefix matched more than one action; use the full UUID from /org actions"
+            if resolve_error == "not_found":
+                return "action ID prefix was not found; run /org actions and copy the ID again"
+            return "usage: /org deny <action_id>"
         action = _http_call(
             "POST",
             f"{_org_control_url()}/v1/actions/{action_id}/reject",
