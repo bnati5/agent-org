@@ -1,6 +1,6 @@
 # Local Control Room
 
-The Control Room is the local rich interface for Agent Org. Telegram stays the quick command surface. The web UI is for dashboards, approval queues, action inspection, and audit review.
+The Control Room is the local web interface for Agent Org. Telegram stays the quick command surface. The web UI is for status, approval queues, action inspection, and audit review.
 
 ## Run With Docker
 
@@ -18,6 +18,14 @@ http://127.0.0.1:3000
 ```
 
 The service is bound to localhost only.
+
+For private phone access, use Tailscale Serve to proxy the local service over your tailnet:
+
+```powershell
+tailscale serve 3000
+```
+
+Keep Docker bound to `127.0.0.1:3000`. Tailscale Serve forwards from your tailnet to the local service without changing the Docker port binding.
 
 Verify the page, API proxy, approval path, and local executor:
 
@@ -37,7 +45,15 @@ Dev mode also binds to `127.0.0.1:3000` and proxies `/api` to `org-control` on `
 
 ## Tokens
 
-The UI needs the local gateway token for protected API calls and the human approval token for approval actions. Both are entered into the browser. The gateway token is stored in local browser storage. The human approval token is stored only in the current browser session.
+The UI needs the local gateway token for protected API calls and the human approval token for approval actions. Both are entered into the browser at runtime and stored in browser `localStorage` only after you press Save.
+
+Token handling rules:
+
+- Tokens are not stored in source code.
+- Tokens are not committed in env files.
+- Saved tokens are shown only by their last four characters.
+- Use Clear tokens to remove both tokens from this browser.
+- If the API returns 401, re-enter the tokens in Settings.
 
 Use the values from your local `.env`:
 
@@ -50,15 +66,14 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 
 ## What It Can Do Now
 
-- Show `org-control` health and readiness.
-- Show configured model aliases.
-- Send a structured org request through the existing supervisor path.
-- List proposed, approved, rejected, executed, and blocked actions.
-- Propose controlled actions.
-- Approve, deny, and execute approved actions through the protected API.
-- Load the audit trail for an action request.
+- Show `org-control` health.
+- Show configured model aliases from `/v1/models`.
+- List pending proposed actions from `/v1/actions`.
+- Approve or deny pending actions.
+- Show action details.
+- Load the audit trail for any request id.
 
-Only the safe local `browser_read` target `agent-org://local-test-page` has a real executor. Higher-risk actions can be proposed and audited, but execution remains blocked until later phases add bounded tool executors.
+Execution controls are intentionally not part of this MVP surface. Tool execution remains behind `org-control` and later PRs can add richer flows one feature at a time.
 
 ## Current Role
 
