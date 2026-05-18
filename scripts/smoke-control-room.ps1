@@ -58,6 +58,34 @@ Invoke-Step "Control Room API proxy" {
     }
 }
 
+Invoke-Step "Control Room org request path" {
+    $requestBody = @{
+        requester = "user"
+        department = "phase0"
+        source = "control_room_smoke"
+        message = "Run Control Room smoke test."
+    } | ConvertTo-Json
+
+    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/v1/org/request" -Headers $GatewayHeaders -ContentType "application/json" -Body $requestBody -TimeoutSec 20
+    if (-not $response.request_id -or $response.manager -ne "executive_manager") {
+        Fail "Control Room org request did not return the executive manager"
+    }
+    $workerNames = @($response.workers | ForEach-Object { $_.agent })
+    foreach ($expectedWorker in @("research_worker", "planning_worker")) {
+        if ($workerNames -notcontains $expectedWorker) {
+            Fail "Control Room org request missing worker: $expectedWorker"
+        }
+    }
+
+    $audit = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/v1/audit/$($response.request_id)" -Headers $GatewayHeaders -TimeoutSec 10
+    $eventTypes = @($audit.records | ForEach-Object { $_.event_type })
+    foreach ($expectedEvent in @("manager_handoff", "worker_return")) {
+        if ($eventTypes -notcontains $expectedEvent) {
+            Fail "Control Room org request audit missing event: $expectedEvent"
+        }
+    }
+}
+
 Invoke-Step "Control Room approval path" {
     $actionBody = @{
         proposer = "control_room"
