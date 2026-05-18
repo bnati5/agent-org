@@ -98,3 +98,15 @@ Sources checked:
 - https://github.com/NousResearch/hermes-agent/blob/main/website/docs/guides/use-mcp-with-hermes.md
 - https://playwright.dev/docs/api/class-browsertype
 - https://docs.n8n.io/advanced-ai/human-in-the-loop-tools/
+
+## Phase 0H reboot resilience source refresh
+
+- Current Hermes cron docs support recurring jobs, no-agent script jobs, and Telegram delivery. No-agent mode is the right heartbeat shape because it does not spend model calls for a deterministic health summary.
+- Hermes cron jobs are executed by the gateway daemon, so a heartbeat job is only useful when the gateway is running after reboot.
+- ntfy publishes notifications through simple HTTP POST requests with optional title, priority, and tags. It is the cheapest external watchdog option because it does not require a paid account.
+- The current local startup design remains user-logon based. That is acceptable for Docker Desktop and WSL2 on this personal workstation, but it will not run before Windows login.
+
+Sources checked:
+
+- https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/cron.md
+- https://docs.ntfy.sh/publish/

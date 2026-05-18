@@ -1,3 +1,7 @@
+param(
+    [switch]$SkipHermes
+)
+
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -58,11 +62,17 @@ if ($controlRoom.StatusCode -ne 200) {
 }
 Write-Host "http_surfaces=ready"
 
-Write-Host "==> Hermes gateway"
-$hermesStatus = wsl.exe bash -lc 'export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; hermes gateway status 2>&1'
-$hermesRunning = @($hermesStatus | Where-Object { $_ -like "*Gateway is running*" }).Count -gt 0
-if (-not $hermesRunning) {
-    Fail "Hermes gateway is not running"
+if ($SkipHermes) {
+    Write-Host "==> Hermes gateway"
+    Write-Host "hermes_gateway=skipped"
 }
-Write-Host "hermes_gateway=running"
+else {
+    Write-Host "==> Hermes gateway"
+    $hermesStatus = wsl.exe bash -lc 'export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; hermes gateway status 2>&1'
+    $hermesRunning = @($hermesStatus | Where-Object { $_ -like "*Gateway is running*" }).Count -gt 0
+    if (-not $hermesRunning) {
+        Fail "Hermes gateway is not running"
+    }
+    Write-Host "hermes_gateway=running"
+}
 Write-Host "Startup task verification passed"
