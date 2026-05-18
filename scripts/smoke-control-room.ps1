@@ -42,6 +42,10 @@ Invoke-Step "Control Room page" {
     if ($response.StatusCode -ne 200) {
         Fail "Control Room did not return HTTP 200"
     }
+    $csp = $response.Headers["Content-Security-Policy"]
+    if (-not $csp -or $csp -notlike "*default-src 'self'*" -or $csp -notlike "*connect-src 'self'*") {
+        Fail "Control Room CSP header is missing or too loose"
+    }
 }
 
 Invoke-Step "Control Room API proxy" {

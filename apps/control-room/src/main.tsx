@@ -1,48 +1,36 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AnimatePresence, motion } from "framer-motion";
 import {
-  Activity,
-  Bot,
   Check,
-  ChevronRight,
-  ClipboardCheck,
-  Clock3,
+  ClipboardList,
+  Eye,
   KeyRound,
-  ListChecks,
-  Play,
   RefreshCcw,
+  Search,
+  ShieldAlert,
   ShieldCheck,
-  TerminalSquare,
+  Trash2,
   X,
 } from "lucide-react";
 import "./styles.css";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "/api";
+const GATEWAY_TOKEN_KEY = "agent-org.gatewayToken";
+const HUMAN_TOKEN_KEY = "agent-org.humanToken";
 
 type HealthResponse = {
   status: string;
   service: string;
 };
 
+type ModelInfo = {
+  id: string;
+};
+
 type PolicyDecision = {
   allowed: boolean;
   reason: string;
   required_approval_level: string | null;
-};
-
-type WorkerResult = {
-  agent: string;
-  content: string;
-  model_used: string;
-};
-
-type OrgResponse = {
-  request_id: string;
-  final_response: string;
-  manager: string;
-  workers: WorkerResult[];
-  policy_decisions: PolicyDecision[];
 };
 
 type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked";
@@ -85,320 +73,227 @@ type ConnectionState = {
 };
 
 type ApiError = {
+  status: number;
   message: string;
 };
 
-type ActionFormState = {
-  action_type: string;
-  target: string;
-  description: string;
-  risk: "low" | "medium" | "high";
+type SystemState = {
+  health: "unknown" | "ok" | "error";
+  models: "unknown" | "ok" | "error";
+  healthText: string;
+  modelsText: string;
+  modelIds: string[];
 };
 
-const defaultActionForm: ActionFormState = {
-  action_type: "browser_read",
-  target: "agent-org://local-test-page",
-  description: "Read the local test page.",
-  risk: "low",
+const emptySystem: SystemState = {
+  health: "unknown",
+  models: "unknown",
+  healthText: "Not checked",
+  modelsText: "Not checked",
+  modelIds: [],
 };
 
-const formatDate = (value: string) =>
-  new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(new Date(value));
-
-const shortId = (value: string) => value.slice(0, 8);
-
-function readStoredConnection(): ConnectionState {
+function readConnection(): ConnectionState {
   return {
-    gatewayToken: localStorage.getItem("agent-org.gatewayToken") || "",
-    humanToken: sessionStorage.getItem("agent-org.humanToken") || "",
+    gatewayToken: localStorage.getItem(GATEWAY_TOKEN_KEY) || "",
+    humanToken: localStorage.getItem(HUMAN_TOKEN_KEY) || "",
   };
 }
 
-function storeConnection(connection: ConnectionState) {
-  localStorage.setItem("agent-org.gatewayToken", connection.gatewayToken.trim());
-  sessionStorage.setItem("agent-org.humanToken", connection.humanToken.trim());
+function maskToken(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "not set";
+  }
+  return `saved, ending ${trimmed.slice(-4)}`;
 }
 
-type ApiFetchOptions = RequestInit & {
-  includeHumanToken?: boolean;
-};
+function shortId(value: string) {
+  return value.slice(0, 8);
+}
 
-async function apiFetch<T>(path: string, options: ApiFetchOptions = {}, connection?: ConnectionState): Promise<T> {
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
+async function apiFetch<T>(
+  path: string,
+  connection: ConnectionState,
+  options: RequestInit & { includeHumanToken?: boolean } = {},
+): Promise<T> {
   const { includeHumanToken = false, ...fetchOptions } = options;
   const headers = new Headers(fetchOptions.headers || {});
   headers.set("Accept", "application/json");
   if (fetchOptions.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (connection?.gatewayToken) {
-    headers.set("X-Agent-Org-Token", connection.gatewayToken);
+  if (connection.gatewayToken.trim()) {
+    headers.set("X-Agent-Org-Token", connection.gatewayToken.trim());
   }
-  if (includeHumanToken && connection?.humanToken) {
-    headers.set("X-Agent-Org-Human-Token", connection.humanToken);
+  if (includeHumanToken && connection.humanToken.trim()) {
+    headers.set("X-Agent-Org-Human-Token", connection.humanToken.trim());
   }
+
   const response = await fetch(`${API_BASE}${path}`, { ...fetchOptions, headers });
   const text = await response.text();
   const data = text ? JSON.parse(text) : {};
   if (!response.ok) {
-    throw { message: data.detail || response.statusText } satisfies ApiError;
+    throw {
+      status: response.status,
+      message: data.detail || response.statusText || "Request failed",
+    } satisfies ApiError;
   }
   return data as T;
 }
 
-function StatusPill({ status }: { status: string }) {
-  const tone = status === "ok" || status === "ready" || status === "executed" ? "good" : status === "proposed" ? "wait" : "muted";
-  return <span className={`status-pill ${tone}`}>{status}</span>;
+function Dot({ state }: { state: "unknown" | "ok" | "error" }) {
+  return <span className={`dot ${state}`} aria-label={state} />;
 }
 
-function TokenPanel({
+function StatusPanel({
+  system,
+  onRefresh,
+  busy,
+}: {
+  system: SystemState;
+  onRefresh: () => void;
+  busy: boolean;
+}) {
+  return (
+    <section className="panel status-panel">
+      <div className="panel-header">
+        <div>
+          <p className="section-label">System</p>
+          <h2>org-control status</h2>
+        </div>
+        <button className="icon-button" type="button" onClick={onRefresh} disabled={busy} aria-label="Refresh system status">
+          <RefreshCcw size={17} />
+        </button>
+      </div>
+
+      <div className="status-row">
+        <Dot state={system.health} />
+        <div>
+          <strong>/health</strong>
+          <span>{system.healthText}</span>
+        </div>
+      </div>
+      <div className="status-row">
+        <Dot state={system.models} />
+        <div>
+          <strong>/v1/models</strong>
+          <span>{system.modelsText}</span>
+        </div>
+      </div>
+
+      <div className="alias-list">
+        {system.modelIds.length === 0 ? (
+          <span>No model aliases loaded.</span>
+        ) : (
+          system.modelIds.map((model) => <span key={model}>{model}</span>)
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SettingsPanel({
   connection,
+  draft,
   setConnection,
   onSave,
+  onClear,
 }: {
   connection: ConnectionState;
-  setConnection: (value: ConnectionState) => void;
+  draft: ConnectionState;
+  setConnection: (next: ConnectionState) => void;
   onSave: () => void;
+  onClear: () => void;
 }) {
   return (
-    <section className="panel token-panel">
-      <div>
-        <p className="section-label">Connection</p>
-        <h2>Local control tokens</h2>
-      </div>
-      <div className="token-grid">
-        <label>
-          Gateway token
-          <input
-            type="password"
-            value={connection.gatewayToken}
-            onChange={(event) => setConnection({ ...connection, gatewayToken: event.target.value })}
-            placeholder="X-Agent-Org-Token"
-          />
-        </label>
-        <label>
-          Human approval token
-          <input
-            type="password"
-            value={connection.humanToken}
-            onChange={(event) => setConnection({ ...connection, humanToken: event.target.value })}
-            placeholder="X-Agent-Org-Human-Token"
-          />
-        </label>
-      </div>
-      <button className="button primary" type="button" onClick={onSave}>
-        <KeyRound size={16} />
-        Save local tokens
-      </button>
-    </section>
-  );
-}
-
-function FlowPanel({ selectedAction }: { selectedAction: ActionRecord | null }) {
-  const flow = [
-    { icon: TerminalSquare, title: "Human", caption: selectedAction ? "approval surface" : "request surface" },
-    { icon: ShieldCheck, title: "org-control", caption: "policy and audit" },
-    { icon: Bot, title: "Supervisor", caption: "manager routing" },
-    { icon: ClipboardCheck, title: "Action ledger", caption: selectedAction ? selectedAction.status : "ready" },
-  ];
-
-  return (
-    <section className="panel flow-panel">
+    <section className="panel settings-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Process</p>
-          <h2>Human and system flow</h2>
+          <p className="section-label">Settings</p>
+          <h2>Runtime tokens</h2>
         </div>
-        <Activity size={19} />
+        <KeyRound size={19} />
       </div>
-      <div className="flow-rail">
-        {flow.map((item, index) => (
-          <React.Fragment key={item.title}>
-            <div className="flow-node">
-              <span className="node-icon">
-                <item.icon size={17} />
-              </span>
-              <strong>{item.title}</strong>
-              <small>{item.caption}</small>
-            </div>
-            {index < flow.length - 1 && (
-              <div className="flow-arrow">
-                <ChevronRight size={18} />
-              </div>
-            )}
-          </React.Fragment>
-        ))}
-      </div>
-    </section>
-  );
-}
 
-function RequestPanel({
-  connection,
-  onResult,
-}: {
-  connection: ConnectionState;
-  onResult: (response: OrgResponse) => void;
-}) {
-  const [message, setMessage] = useState("Run a local control-room smoke test.");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function submit() {
-    setBusy(true);
-    setError("");
-    try {
-      const response = await apiFetch<OrgResponse>(
-        "/v1/org/request",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            message,
-            department: "phase0",
-            requester: "control_room",
-            source: "control_room",
-          }),
-        },
-        connection,
-      );
-      onResult(response);
-    } catch (err) {
-      setError((err as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="panel request-panel">
-      <div className="panel-header">
+      <div className="token-summary">
         <div>
-          <p className="section-label">Command</p>
-          <h2>Send an org request</h2>
+          <span>Gateway token</span>
+          <strong>{maskToken(connection.gatewayToken)}</strong>
         </div>
-        <TerminalSquare size={19} />
-      </div>
-      <textarea value={message} onChange={(event) => setMessage(event.target.value)} rows={4} />
-      {error && <p className="error-line">{error}</p>}
-      <button className="button primary" type="button" onClick={submit} disabled={busy || !message.trim()}>
-        <Play size={16} />
-        {busy ? "Running" : "Run request"}
-      </button>
-    </section>
-  );
-}
-
-function ActionComposer({
-  connection,
-  onCreated,
-}: {
-  connection: ConnectionState;
-  onCreated: () => void;
-}) {
-  const [form, setForm] = useState(defaultActionForm);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function propose() {
-    setBusy(true);
-    setError("");
-    try {
-      await apiFetch<ActionRecord>(
-        "/v1/actions/propose",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            ...form,
-            proposer: "control_room",
-            department: "phase0",
-          }),
-        },
-        connection,
-      );
-      onCreated();
-    } catch (err) {
-      setError((err as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="panel composer-panel">
-      <div className="panel-header">
         <div>
-          <p className="section-label">Action</p>
-          <h2>Propose a controlled action</h2>
+          <span>Human token</span>
+          <strong>{maskToken(connection.humanToken)}</strong>
         </div>
-        <ListChecks size={19} />
       </div>
-      <div className="form-grid">
-        <label>
-          Type
-          <select
-            value={form.action_type}
-            onChange={(event) =>
-              setForm({
-                ...form,
-                action_type: event.target.value,
-                risk: event.target.value === "browser_read" ? "low" : "medium",
-              })
-            }
-          >
-            <option value="browser_read">browser_read</option>
-            <option value="message_send">message_send</option>
-            <option value="account_create">account_create</option>
-            <option value="browser_write">browser_write</option>
-          </select>
-        </label>
-        <label>
-          Risk
-          <select value={form.risk} onChange={(event) => setForm({ ...form, risk: event.target.value as ActionFormState["risk"] })}>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-          </select>
-        </label>
-      </div>
+
       <label>
-        Target
-        <input value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value })} />
+        Gateway token
+        <input
+          type="password"
+          value={draft.gatewayToken}
+          onChange={(event) => setConnection({ ...draft, gatewayToken: event.target.value })}
+          placeholder={connection.gatewayToken ? "Paste replacement gateway token" : "Paste gateway token"}
+          autoComplete="off"
+        />
       </label>
+
       <label>
-        Description
-        <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows={3} />
+        Human approval token
+        <input
+          type="password"
+          value={draft.humanToken}
+          onChange={(event) => setConnection({ ...draft, humanToken: event.target.value })}
+          placeholder={connection.humanToken ? "Paste replacement human token" : "Paste human token"}
+          autoComplete="off"
+        />
       </label>
-      {error && <p className="error-line">{error}</p>}
-      <button className="button primary" type="button" onClick={propose} disabled={busy}>
-        <ClipboardCheck size={16} />
-        {busy ? "Proposing" : "Propose action"}
-      </button>
+
+      <div className="button-row">
+        <button className="button primary" type="button" onClick={onSave}>
+          <ShieldCheck size={16} />
+          Save tokens
+        </button>
+        <button className="button" type="button" onClick={onClear}>
+          <Trash2 size={16} />
+          Clear tokens
+        </button>
+      </div>
     </section>
   );
 }
 
 function ActionsPanel({
   actions,
-  selectedAction,
+  selectedActionId,
+  onRefresh,
   onSelect,
   onApprove,
   onReject,
-  onExecute,
   busyActionId,
 }: {
   actions: ActionRecord[];
-  selectedAction: ActionRecord | null;
+  selectedActionId: string;
+  onRefresh: () => void;
   onSelect: (action: ActionRecord) => void;
   onApprove: (action: ActionRecord) => void;
   onReject: (action: ActionRecord) => void;
-  onExecute: (action: ActionRecord) => void;
   busyActionId: string;
 }) {
-  const sorted = useMemo(
-    () => [...actions].sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()),
+  const pending = useMemo(
+    () =>
+      actions
+        .filter((action) => action.status === "proposed")
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()),
     [actions],
   );
 
@@ -407,133 +302,40 @@ function ActionsPanel({
       <div className="panel-header">
         <div>
           <p className="section-label">Queue</p>
-          <h2>Human approval actions</h2>
+          <h2>Pending actions</h2>
         </div>
-        <span className="counter">{sorted.length}</span>
+        <button className="icon-button" type="button" onClick={onRefresh} aria-label="Refresh pending actions">
+          <RefreshCcw size={17} />
+        </button>
       </div>
-      <div className="action-list">
-        {sorted.length === 0 && <div className="empty-state">No actions yet.</div>}
-        {sorted.map((action) => (
-          <motion.article
-            layout
-            key={action.action_id}
-            className={`action-row ${selectedAction?.action_id === action.action_id ? "selected" : ""}`}
-            onClick={() => onSelect(action)}
-          >
-            <div className="row-top">
-              <strong>{shortId(action.action_id)}</strong>
-              <StatusPill status={action.status} />
-            </div>
-            <div className="row-title">{action.action_type}</div>
-            <div className="row-target">{action.target}</div>
-            <p>{action.description}</p>
-            <div className="row-actions" onClick={(event) => event.stopPropagation()}>
-              <button className="button small" disabled={busyActionId === action.action_id || action.status !== "proposed"} onClick={() => onApprove(action)}>
-                <Check size={15} />
-                Approve
-              </button>
-              <button
-                className="button small danger"
-                disabled={busyActionId === action.action_id || !["proposed", "approved"].includes(action.status)}
-                onClick={() => onReject(action)}
-              >
-                <X size={15} />
-                Deny
-              </button>
-              <button
-                className="button small"
-                disabled={busyActionId === action.action_id || action.status !== "approved"}
-                onClick={() => onExecute(action)}
-              >
-                <Play size={15} />
-                Execute
-              </button>
-            </div>
-          </motion.article>
-        ))}
-      </div>
-    </section>
-  );
-}
 
-function DetailPanel({ action, audit }: { action: ActionRecord | null; audit: AuditRecord[] }) {
-  return (
-    <section className="panel detail-panel">
-      <div className="panel-header">
-        <div>
-          <p className="section-label">Detail</p>
-          <h2>{action ? `${action.action_type} ${shortId(action.action_id)}` : "Select an action"}</h2>
-        </div>
-        <Clock3 size={19} />
-      </div>
-      {!action ? (
-        <div className="empty-state tall">Select an action to inspect status, policy, output, and audit records.</div>
+      {pending.length === 0 ? (
+        <div className="empty-state">No pending actions.</div>
       ) : (
-        <>
-          <div className="detail-grid">
-            <div>
-              <span>Status</span>
-              <StatusPill status={action.status} />
-            </div>
-            <div>
-              <span>Risk</span>
-              <strong>{action.risk}</strong>
-            </div>
-            <div>
-              <span>Updated</span>
-              <strong>{formatDate(action.updated_at)}</strong>
-            </div>
-            <div>
-              <span>Policy</span>
-              <strong>{action.decision.allowed ? "allowed" : "blocked"}</strong>
-            </div>
-          </div>
-          <div className="reason-box">{action.decision.reason}</div>
-          {action.result && (
-            <pre className="result-box">{JSON.stringify(action.result, null, 2)}</pre>
-          )}
-          <div className="audit-list">
-            <h3>Audit trail</h3>
-            {audit.length === 0 && <div className="empty-state">No audit records loaded.</div>}
-            {audit.map((record, index) => (
-              <div className="audit-row" key={`${record.timestamp}-${index}`}>
-                <span className={`dot ${record.allowed ? "good" : "bad"}`} />
-                <div>
-                  <strong>{record.event_type}</strong>
-                  <p>{record.from_agent} to {record.to_agent}</p>
-                  <small>{formatDate(record.timestamp)} - {record.reason}</small>
-                </div>
+        <div className="action-list">
+          {pending.map((action) => (
+            <article className={`action-row ${selectedActionId === action.action_id ? "selected" : ""}`} key={action.action_id}>
+              <div className="row-main">
+                <strong>{action.action_type}</strong>
+                <span>{shortId(action.action_id)}</span>
               </div>
-            ))}
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
-function OrgResultPanel({ result }: { result: OrgResponse | null }) {
-  return (
-    <section className="panel org-result-panel">
-      <div className="panel-header">
-        <div>
-          <p className="section-label">Supervisor</p>
-          <h2>Latest org response</h2>
-        </div>
-        <Bot size={19} />
-      </div>
-      {!result ? (
-        <div className="empty-state">Run a request to see manager and worker output.</div>
-      ) : (
-        <div className="org-result">
-          <div className="request-id">{result.request_id}</div>
-          <p>{result.final_response}</p>
-          {result.workers.map((worker) => (
-            <div className="worker-card" key={worker.agent}>
-              <strong>{worker.agent}</strong>
-              <span>{worker.model_used}</span>
-              <p>{worker.content}</p>
-            </div>
+              <p>{action.description}</p>
+              <div className="target-line">{action.target}</div>
+              <div className="row-actions">
+                <button className="button small" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
+                  <Check size={15} />
+                  Approve
+                </button>
+                <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
+                  <X size={15} />
+                  Deny
+                </button>
+                <button className="button small" type="button" onClick={() => onSelect(action)}>
+                  <Eye size={15} />
+                  Details
+                </button>
+              </div>
+            </article>
           ))}
         </div>
       )}
@@ -541,212 +343,323 @@ function OrgResultPanel({ result }: { result: OrgResponse | null }) {
   );
 }
 
+function DetailsPanel({ action }: { action: ActionRecord | null }) {
+  return (
+    <section className="panel details-panel">
+      <div className="panel-header">
+        <div>
+          <p className="section-label">Details</p>
+          <h2>{action ? `${action.action_type} ${shortId(action.action_id)}` : "Select an action"}</h2>
+        </div>
+        <ClipboardList size={19} />
+      </div>
+
+      {!action ? (
+        <div className="empty-state">Use Details on a pending action to inspect the policy decision and request id.</div>
+      ) : (
+        <div className="detail-stack">
+          <div className="detail-grid">
+            <div>
+              <span>Status</span>
+              <strong>{action.status}</strong>
+            </div>
+            <div>
+              <span>Risk</span>
+              <strong>{action.risk}</strong>
+            </div>
+            <div>
+              <span>Request id</span>
+              <strong>{action.request_id}</strong>
+            </div>
+            <div>
+              <span>Updated</span>
+              <strong>{formatDate(action.updated_at)}</strong>
+            </div>
+          </div>
+          <div className="reason-box">{action.decision.reason}</div>
+          <pre>{JSON.stringify(action, null, 2)}</pre>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AuditViewer({
+  auditRequestId,
+  setAuditRequestId,
+  auditRecords,
+  auditJson,
+  onLoad,
+}: {
+  auditRequestId: string;
+  setAuditRequestId: (value: string) => void;
+  auditRecords: AuditRecord[];
+  auditJson: string;
+  onLoad: () => void;
+}) {
+  return (
+    <section className="panel audit-panel">
+      <div className="panel-header">
+        <div>
+          <p className="section-label">Audit</p>
+          <h2>Request audit viewer</h2>
+        </div>
+        <Search size={19} />
+      </div>
+
+      <div className="audit-search">
+        <input
+          value={auditRequestId}
+          onChange={(event) => setAuditRequestId(event.target.value)}
+          placeholder="Paste request_id"
+          aria-label="Audit request id"
+        />
+        <button className="button primary" type="button" onClick={onLoad} disabled={!auditRequestId.trim()}>
+          Load audit
+        </button>
+      </div>
+
+      {auditRecords.length > 0 && (
+        <div className="timeline">
+          {auditRecords.map((record, index) => (
+            <div className="timeline-row" key={`${record.timestamp}-${index}`}>
+              <Dot state={record.allowed ? "ok" : "error"} />
+              <div>
+                <strong>{record.event_type}</strong>
+                <span>
+                  {record.from_agent} to {record.to_agent}
+                </span>
+                <p>{record.reason}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
+    </section>
+  );
+}
+
 function App() {
-  const [connection, setConnection] = useState<ConnectionState>(() => readStoredConnection());
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [ready, setReady] = useState<HealthResponse | null>(null);
-  const [models, setModels] = useState<string[]>([]);
+  const [connection, setConnection] = useState<ConnectionState>(() => readConnection());
+  const [tokenDraft, setTokenDraft] = useState<ConnectionState>({ gatewayToken: "", humanToken: "" });
+  const [system, setSystem] = useState<SystemState>(emptySystem);
   const [actions, setActions] = useState<ActionRecord[]>([]);
   const [selectedAction, setSelectedAction] = useState<ActionRecord | null>(null);
-  const [audit, setAudit] = useState<AuditRecord[]>([]);
-  const [orgResult, setOrgResult] = useState<OrgResponse | null>(null);
-  const [busyActionId, setBusyActionId] = useState("");
+  const [auditRequestId, setAuditRequestId] = useState("");
+  const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
+  const [auditJson, setAuditJson] = useState("");
   const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
+  const [authPrompt, setAuthPrompt] = useState(false);
+  const [busyStatus, setBusyStatus] = useState(false);
+  const [busyActionId, setBusyActionId] = useState("");
 
-  async function refresh() {
-    setError("");
-    try {
-      const [healthData, readyData] = await Promise.all([
-        apiFetch<HealthResponse>("/health"),
-        apiFetch<HealthResponse>("/ready"),
-      ]);
-      setHealth(healthData);
-      setReady(readyData);
-      if (connection.gatewayToken) {
-        const modelData = await apiFetch<Array<{ id: string }>>("/v1/models", {}, connection);
-        const actionData = await apiFetch<{ actions: ActionRecord[] }>("/v1/actions", {}, connection);
-        setModels(modelData.map((model) => model.id));
-        setActions(actionData.actions);
-        if (selectedAction) {
-          const nextSelected = actionData.actions.find((action) => action.action_id === selectedAction.action_id) || null;
-          setSelectedAction(nextSelected);
-        }
-      }
-    } catch (err) {
-      setError((err as ApiError).message);
-    }
-  }
-
-  async function refreshAudit(action: ActionRecord | null) {
-    if (!action || !connection.gatewayToken) {
-      setAudit([]);
+  function handleApiError(error: unknown) {
+    const apiError = error as ApiError;
+    if (apiError.status === 401) {
+      setAuthPrompt(true);
+      setNotice("Token rejected. Re-enter the gateway token or human token in Settings.");
       return;
     }
+    setNotice(apiError.message || "Request failed.");
+  }
+
+  async function refreshSystem() {
+    setBusyStatus(true);
+    setAuthPrompt(false);
+
+    const next: SystemState = { ...emptySystem };
     try {
-      const data = await apiFetch<{ records: AuditRecord[] }>(`/v1/audit/${action.request_id}`, {}, connection);
-      setAudit(data.records);
-    } catch {
-      setAudit([]);
+      const health = await apiFetch<HealthResponse>("/health", connection);
+      next.health = health.status === "ok" ? "ok" : "error";
+      next.healthText = `${health.service}: ${health.status}`;
+    } catch (error) {
+      next.health = "error";
+      next.healthText = (error as ApiError).message || "Health check failed";
+    }
+
+    try {
+      const models = await apiFetch<ModelInfo[]>("/v1/models", connection);
+      next.models = "ok";
+      next.modelIds = models.map((model) => model.id);
+      next.modelsText = `${models.length} aliases loaded`;
+    } catch (error) {
+      next.models = "error";
+      next.modelsText = (error as ApiError).status === 401 ? "Token required" : "Model check failed";
+      handleApiError(error);
+    }
+
+    setSystem(next);
+    setBusyStatus(false);
+  }
+
+  async function refreshActions() {
+    setAuthPrompt(false);
+    try {
+      const data = await apiFetch<{ actions: ActionRecord[] }>("/v1/actions", connection);
+      setActions(data.actions);
+      if (selectedAction) {
+        setSelectedAction(data.actions.find((action) => action.action_id === selectedAction.action_id) || null);
+      }
+    } catch (error) {
+      handleApiError(error);
     }
   }
 
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 12000);
-    return () => window.clearInterval(timer);
-  }, [connection.gatewayToken]);
-
-  useEffect(() => {
-    refreshAudit(selectedAction);
-  }, [selectedAction?.action_id, connection.gatewayToken]);
-
-  function saveConnection() {
-    storeConnection(connection);
-    setNotice("Tokens saved locally.");
-    refresh();
-  }
-
-  async function approve(action: ActionRecord) {
+  async function approveAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
-    setError("");
+    setAuthPrompt(false);
     try {
       const approved = await apiFetch<ActionRecord>(
         `/v1/actions/${action.action_id}/approve`,
-        { method: "POST", body: JSON.stringify({ actor: "human", reason: "approved in control room" }), includeHumanToken: true },
         connection,
+        {
+          method: "POST",
+          body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
+          includeHumanToken: true,
+        },
       );
+      setSelectedAction(approved);
+      setAuditRequestId(approved.request_id);
       setNotice(`Approved ${shortId(approved.action_id)}.`);
-      if (approved.action_type === "browser_read" && approved.target === "agent-org://local-test-page") {
-        await execute(approved, false);
-      } else {
-        await refresh();
-      }
-    } catch (err) {
-      setError((err as ApiError).message);
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
     } finally {
       setBusyActionId("");
     }
   }
 
-  async function reject(action: ActionRecord) {
+  async function rejectAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
-    setError("");
+    setAuthPrompt(false);
     try {
-      await apiFetch<ActionRecord>(
+      const rejected = await apiFetch<ActionRecord>(
         `/v1/actions/${action.action_id}/reject`,
-        { method: "POST", body: JSON.stringify({ actor: "human", reason: "denied in control room" }) },
         connection,
+        {
+          method: "POST",
+          body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
+          includeHumanToken: true,
+        },
       );
-      setNotice(`Denied ${shortId(action.action_id)}.`);
-      await refresh();
-    } catch (err) {
-      setError((err as ApiError).message);
+      setSelectedAction(rejected);
+      setAuditRequestId(rejected.request_id);
+      setNotice(`Denied ${shortId(rejected.action_id)}.`);
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
     } finally {
       setBusyActionId("");
     }
   }
 
-  async function execute(action: ActionRecord, manageBusy = true) {
-    if (manageBusy) {
-      setBusyActionId(action.action_id);
-    }
-    setError("");
+  async function loadAudit() {
+    setAuthPrompt(false);
     try {
-      const response = await apiFetch<{ action: ActionRecord; output: Record<string, unknown> | null }>(
-        `/v1/actions/${action.action_id}/execute`,
-        { method: "POST", body: JSON.stringify({ actor: "control_room" }) },
-        connection,
-      );
-      setNotice(response.output ? `Executed ${shortId(action.action_id)}.` : `Execution blocked for ${shortId(action.action_id)}.`);
-      setSelectedAction(response.action);
-      await refresh();
-      await refreshAudit(response.action);
-    } catch (err) {
-      setError((err as ApiError).message);
-    } finally {
-      if (manageBusy) {
-        setBusyActionId("");
-      }
+      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/v1/audit/${auditRequestId.trim()}`, connection);
+      setAuditRecords(data.records);
+      setAuditJson(JSON.stringify(data, null, 2));
+      setNotice(`Loaded ${data.records.length} audit records.`);
+    } catch (error) {
+      setAuditRecords([]);
+      setAuditJson("");
+      handleApiError(error);
     }
   }
 
-  const pendingCount = actions.filter((action) => action.status === "proposed").length;
-  const executedCount = actions.filter((action) => action.status === "executed").length;
+  function saveTokens() {
+    const nextConnection = {
+      gatewayToken: tokenDraft.gatewayToken.trim() || connection.gatewayToken.trim(),
+      humanToken: tokenDraft.humanToken.trim() || connection.humanToken.trim(),
+    };
+    localStorage.setItem(GATEWAY_TOKEN_KEY, nextConnection.gatewayToken);
+    localStorage.setItem(HUMAN_TOKEN_KEY, nextConnection.humanToken);
+    setConnection(nextConnection);
+    setTokenDraft({ gatewayToken: "", humanToken: "" });
+    setAuthPrompt(false);
+    setNotice("Tokens saved in this browser.");
+  }
+
+  function clearTokens() {
+    localStorage.removeItem(GATEWAY_TOKEN_KEY);
+    localStorage.removeItem(HUMAN_TOKEN_KEY);
+    setConnection({ gatewayToken: "", humanToken: "" });
+    setTokenDraft({ gatewayToken: "", humanToken: "" });
+    setSystem(emptySystem);
+    setActions([]);
+    setSelectedAction(null);
+    setAuditRecords([]);
+    setAuditJson("");
+    setAuthPrompt(true);
+    setNotice("Tokens cleared from this browser.");
+  }
+
+  useEffect(() => {
+    refreshSystem();
+    refreshActions();
+  }, []);
 
   return (
     <main className="app-shell">
       <header className="topbar">
         <div>
           <h1>Agent Org Control Room</h1>
-          <p>Telegram handles quick commands. This room handles dashboards, approvals, and audit review.</p>
+          <p>Functional operator surface for local status, approvals, and audit review.</p>
         </div>
-        <button className="button" type="button" onClick={refresh}>
+        <button className="button" type="button" onClick={() => void Promise.all([refreshSystem(), refreshActions()])}>
           <RefreshCcw size={16} />
-          Refresh
+          Refresh all
         </button>
       </header>
 
-      <section className="metrics">
-        <div className="metric-card">
-          <span>org-control</span>
-          <strong>{health?.status || "unknown"}</strong>
+      {notice && (
+        <div className={`notice ${authPrompt ? "warning" : ""}`}>
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice("")}>Dismiss</button>
         </div>
-        <div className="metric-card">
-          <span>readiness</span>
-          <strong>{ready?.status || "unknown"}</strong>
-        </div>
-        <div className="metric-card">
-          <span>pending actions</span>
-          <strong>{pendingCount}</strong>
-        </div>
-        <div className="metric-card">
-          <span>executed actions</span>
-          <strong>{executedCount}</strong>
-        </div>
-      </section>
+      )}
 
-      <AnimatePresence>
-        {notice && (
-          <motion.div className="notice" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-            {notice}
-            <button type="button" onClick={() => setNotice("")}>Dismiss</button>
-          </motion.div>
-        )}
-        {error && (
-          <motion.div className="notice error" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-            {error}
-            <button type="button" onClick={() => setError("")}>Dismiss</button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {authPrompt && (
+        <div className="notice auth">
+          <ShieldAlert size={17} />
+          <span>Authentication needs attention. Re-enter tokens in Settings, then save and refresh.</span>
+        </div>
+      )}
 
-      <section className="main-grid">
-        <div className="left-stack">
-          <TokenPanel connection={connection} setConnection={setConnection} onSave={saveConnection} />
-          <FlowPanel selectedAction={selectedAction} />
-          <RequestPanel connection={connection} onResult={setOrgResult} />
-          <ActionComposer connection={connection} onCreated={refresh} />
+      <section className="grid">
+        <div className="left-column">
+          <SettingsPanel
+            connection={connection}
+            draft={tokenDraft}
+            setConnection={setTokenDraft}
+            onSave={saveTokens}
+            onClear={clearTokens}
+          />
+          <StatusPanel system={system} onRefresh={refreshSystem} busy={busyStatus} />
         </div>
         <ActionsPanel
           actions={actions}
-          selectedAction={selectedAction}
-          onSelect={setSelectedAction}
-          onApprove={approve}
-          onReject={reject}
-          onExecute={execute}
+          selectedActionId={selectedAction?.action_id || ""}
+          onRefresh={refreshActions}
+          onSelect={(action) => {
+            setSelectedAction(action);
+            setAuditRequestId(action.request_id);
+          }}
+          onApprove={approveAction}
+          onReject={rejectAction}
           busyActionId={busyActionId}
         />
-        <div className="right-stack">
-          <DetailPanel action={selectedAction} audit={audit} />
-          <OrgResultPanel result={orgResult} />
-          <section className="panel model-panel">
-            <p className="section-label">Models</p>
-            <h2>Gateway aliases</h2>
-            <div className="model-list">
-              {models.length === 0 ? <span>Connect tokens to load aliases.</span> : models.map((model) => <span key={model}>{model}</span>)}
-            </div>
-          </section>
+        <div className="right-column">
+          <DetailsPanel action={selectedAction} />
+          <AuditViewer
+            auditRequestId={auditRequestId}
+            setAuditRequestId={setAuditRequestId}
+            auditRecords={auditRecords}
+            auditJson={auditJson}
+            onLoad={loadAudit}
+          />
         </div>
       </section>
     </main>

@@ -1,6 +1,7 @@
 * @bnati5
 
 AGENTS.md @bnati5
+docs/architecture-decisions/** @bnati5
 .github/** @bnati5
 docker-compose.yml @bnati5
 infra/** @bnati5

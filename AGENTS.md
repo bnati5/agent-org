@@ -54,6 +54,15 @@ Phase 0E changes the direction from foundation-only to personal autonomy prep:
 - Knowledge artifact writes from workers become draft proposals.
 - Personal-use autonomy is allowed, but raw secrets, passwords, tokens, and private files must not be stored in prompts or audit logs.
 
+## Interface principle
+
+- Any new UI or surface must consume the `org-control` API.
+- No direct database, audit-file, action-ledger, runtime-file, or model-gateway access from frontends.
+- No interface bypasses policy, audit, approval, or action execution in `org-control`.
+- No tokens are stored in frontend code or committed configuration.
+- Browser UIs may accept operator-entered tokens at runtime only. Token storage must be explicit and clearable by the operator.
+- Telegram, web UI, CLI, and future surfaces share the same gateway token and human approval token model unless a reviewed architecture decision changes it.
+
 ## Review discipline
 
 Before major implementation work, run focused research, security, and architecture review. Record useful findings in `docs/research-notes.md`.
