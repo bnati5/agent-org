@@ -156,19 +156,18 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
             reason=f"action status {action.status} cannot be executed",
             required_approval_level="human",
         )
+    if action.status != "approved":
+        return PolicyDecision(
+            allowed=False,
+            reason="action requires approval before execution",
+            required_approval_level="human",
+        )
 
     if action.action_type == "browser_read" and action.target == "agent-org://local-test-page":
         return PolicyDecision(allowed=True, reason="local browser-read test action can execute")
 
-    if action.status == "approved":
-        return PolicyDecision(
-            allowed=False,
-            reason="approved action has no executor implemented in Phase 0E",
-            required_approval_level="org_control",
-        )
-
     return PolicyDecision(
         allowed=False,
-        reason="action requires approval before execution",
-        required_approval_level="human",
+        reason="approved action has no executor implemented in Phase 0E",
+        required_approval_level="org_control",
     )

@@ -11,6 +11,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - LiteLLM as the model gateway.
 - Offline stub model behavior for tests.
 - Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
+- Local Control Room web UI for dashboards, approvals, and audit review.
 
 ## What does not run yet
 
@@ -158,6 +159,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps
 ```
 
 See [docs/phase0d-live-ops.md](docs/phase0d-live-ops.md).
+
+## Local Control Room
+
+Telegram is the fast phone command surface. The Control Room is the local web UI for richer approval and audit work.
+
+Start it with the rest of the stack:
+
+```powershell
+cd C:\Projects\agent-org
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:3000`.
+
+Enter the local values from `.env` for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` into the browser form. The gateway token is stored in local browser storage. The human approval token is stored only in the current browser session. Neither value is committed.
+
+Verify the Control Room path:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-control-room.ps1
+```
+
+See [docs/control-room.md](docs/control-room.md).
 
 ## Autonomy Direction
 

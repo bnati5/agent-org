@@ -11,6 +11,9 @@ runtime/
 *.sqlite3
 dist/
 build/
+node_modules/
+apps/control-room/dist/
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
 .claude/
