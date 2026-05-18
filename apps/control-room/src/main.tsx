@@ -267,14 +267,14 @@ function StatusPanel({
       <div className="status-row">
         <Dot state={system.health} />
         <div>
-          <strong>/health</strong>
+          <strong>/api/health</strong>
           <span>{system.healthText}</span>
         </div>
       </div>
       <div className="status-row">
         <Dot state={system.models} />
         <div>
-          <strong>/v1/models</strong>
+          <strong>/api/models</strong>
           <span>{system.modelsText}</span>
         </div>
       </div>
@@ -812,7 +812,7 @@ function App() {
     }
 
     try {
-      const models = await apiFetch<ModelInfo[]>("/v1/models");
+      const models = await apiFetch<ModelInfo[]>("/models");
       next.models = "ok";
       next.modelIds = models.map((model) => model.id);
       next.modelsText = `${models.length} aliases loaded`;
@@ -828,7 +828,7 @@ function App() {
 
   async function refreshActions() {
     try {
-      const data = await apiFetch<{ actions: ActionRecord[] }>("/v1/actions");
+      const data = await apiFetch<{ actions: ActionRecord[] }>("/actions");
       setActions(data.actions);
       setSelectedAction((current) => {
         if (!current) {
@@ -854,7 +854,7 @@ function App() {
       },
     ]);
     try {
-      const response = await apiFetch<OrgResponse>("/v1/org/request", {
+      const response = await apiFetch<OrgResponse>("/org/request", {
         method: "POST",
         body: JSON.stringify({
           message: userMessage,
@@ -887,7 +887,7 @@ function App() {
   async function proposeAction(form: ActionFormState) {
     setBusyCreate(true);
     try {
-      const action = await apiFetch<ActionRecord>("/v1/actions/propose", {
+      const action = await apiFetch<ActionRecord>("/actions/propose", {
         method: "POST",
         body: JSON.stringify({
           proposer: "control_room",
@@ -914,7 +914,7 @@ function App() {
     setBusyActionId(action.action_id);
     try {
       const approved = await apiFetch<ActionRecord>(
-        `/v1/actions/${action.action_id}/approve`,
+        `/actions/${action.action_id}/approve`,
         {
           method: "POST",
           body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
@@ -936,7 +936,7 @@ function App() {
     setBusyActionId(action.action_id);
     try {
       const rejected = await apiFetch<ActionRecord>(
-        `/v1/actions/${action.action_id}/reject`,
+        `/actions/${action.action_id}/reject`,
         {
           method: "POST",
           body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
@@ -958,7 +958,7 @@ function App() {
     setBusyActionId(action.action_id);
     try {
       const executed = await apiFetch<ActionExecuteResponse>(
-        `/v1/actions/${action.action_id}/execute`,
+        `/actions/${action.action_id}/execute`,
         {
           method: "POST",
           body: JSON.stringify({ actor: "control_room" }),
@@ -986,7 +986,7 @@ function App() {
 
   async function loadAuditFor(requestId: string, showNotice = true) {
     try {
-      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/v1/audit/${requestId}`);
+      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/audit/${requestId}`);
       setAuditRecords(data.records);
       setAuditJson(JSON.stringify(data, null, 2));
       if (showNotice) {
