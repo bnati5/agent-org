@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Rotate,
+    [switch]$RotateHuman,
     [switch]$MirrorToHermes,
     [string]$OrgControlUrl = "http://127.0.0.1:8000"
 )
@@ -91,6 +92,7 @@ function New-SecretToken {
 function Mirror-TokenToHermes {
     param(
         [string]$Token,
+        [string]$HumanToken,
         [string]$Url
     )
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
@@ -100,6 +102,7 @@ function Mirror-TokenToHermes {
 set -euo pipefail
 IFS= read -r org_control_url
 IFS= read -r org_control_token
+IFS= read -r human_approval_token
 env_file="$HOME/.hermes/.env"
 mkdir -p "$HOME/.hermes"
 touch "$env_file"
@@ -119,6 +122,7 @@ update_env() {
 }
 update_env "AGENT_ORG_CONTROL_URL" "$org_control_url"
 update_env "AGENT_ORG_CONTROL_TOKEN" "$org_control_token"
+update_env "AGENT_ORG_CONTROL_HUMAN_TOKEN" "$human_approval_token"
 if ! grep -q "^AGENT_ORG_CONTROL_DEPARTMENT=" "$env_file"; then
   printf "%s=%s\n" "AGENT_ORG_CONTROL_DEPARTMENT" "phase0" >> "$env_file"
 fi
@@ -127,7 +131,7 @@ if ! grep -q "^AGENT_ORG_CONTROL_SOURCE=" "$env_file"; then
 fi
 echo "WSL2 Hermes org-control settings updated: present"
 '@
-    $payload = "$Url`n$Token"
+    $payload = "$Url`n$Token`n$HumanToken"
     $tempScript = New-TemporaryFile
     try {
         Write-LfFile -Path $tempScript -Content $mirrorScript
@@ -166,15 +170,33 @@ else {
     Write-Host "ORG_CONTROL_GATEWAY_TOKEN already configured: present"
 }
 
+$currentHumanToken = Get-DotEnvValue "HUMAN_APPROVAL_TOKEN"
+if ($RotateHuman -or [string]::IsNullOrWhiteSpace($currentHumanToken)) {
+    $newHumanToken = New-SecretToken
+    Set-DotEnvValue "HUMAN_APPROVAL_TOKEN" $newHumanToken
+    $currentHumanToken = $newHumanToken
+    if ($RotateHuman) {
+        Write-Host "HUMAN_APPROVAL_TOKEN rotated: present"
+    }
+    else {
+        Write-Host "HUMAN_APPROVAL_TOKEN generated: present"
+    }
+}
+else {
+    Write-Host "HUMAN_APPROVAL_TOKEN already configured: present"
+}
+
 if ($MirrorToHermes) {
-    Mirror-TokenToHermes -Token $currentToken -Url $OrgControlUrl
+    Mirror-TokenToHermes -Token $currentToken -HumanToken $currentHumanToken -Url $OrgControlUrl
 }
 
 Write-Host "Token value was not printed."
 if ($MirrorToHermes) {
     Write-Host "WSL2 ~/.hermes/.env has AGENT_ORG_CONTROL_TOKEN: present"
+    Write-Host "WSL2 ~/.hermes/.env has AGENT_ORG_CONTROL_HUMAN_TOKEN: present"
 }
 else {
     Write-Host "Mirror the same local .env value into WSL2 ~/.hermes/.env as AGENT_ORG_CONTROL_TOKEN."
+    Write-Host "Mirror the same local .env value into WSL2 ~/.hermes/.env as AGENT_ORG_CONTROL_HUMAN_TOKEN."
 }
 Write-Host "Then restart the Docker stack and Hermes gateway."

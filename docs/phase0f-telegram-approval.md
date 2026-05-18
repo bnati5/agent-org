@@ -92,6 +92,13 @@ The existing `AGENT_ORG_CONTROL_TOKEN` (gateway token) is still required. The hu
 
 Keep both tokens out of git. Treat them like passwords.
 
+The normal setup helper generates and mirrors both values:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-org-control-token.ps1 -MirrorToHermes
+docker compose up -d --build
+```
+
 ## Approval flow
 
 ```

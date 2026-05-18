@@ -136,7 +136,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-age
 
 Phase 0D proves the local operation path with protected `org-control`, WSL2 Hermes, plugin parity, audit visibility, and restart recovery.
 
-Prepare the protected token and mirror it into WSL2:
+Prepare the protected gateway token and human approval token, then mirror both into WSL2:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-org-control-token.ps1 -MirrorToHermes
@@ -175,7 +175,7 @@ Phase 0E now includes the first action ledger endpoints:
 - `POST /v1/actions/{action_id}/execute`
 
 Only `browser_read` against `agent-org://local-test-page` has an executor. Higher-risk actions can be proposed and audited, but execution stays blocked until a later tool executor is added.
-Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions.
+Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions. Hermes reads this as `AGENT_ORG_CONTROL_HUMAN_TOKEN`, which `scripts\setup-org-control-token.ps1 -MirrorToHermes` mirrors into WSL2 without printing it.
 
 ## Example request
 
