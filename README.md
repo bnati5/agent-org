@@ -184,7 +184,7 @@ docker compose up -d --build
 
 Open `http://127.0.0.1:3000`.
 
-The browser no longer asks for tokens. The Control Room Docker proxy reads `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` from local `.env`. It injects the gateway token for `/api/*` and injects the human approval token only for the approve endpoint. The tokens are not committed and are not stored in browser `localStorage`.
+The browser no longer asks for tokens. The Control Room Docker proxy reads `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` from local `.env`. It injects the gateway token only for allowlisted `/api/...` routes and injects the human approval token only for the approve endpoint. The tokens are not committed and are not stored in browser `localStorage`.
 
 Verify the Control Room path:
 
@@ -193,6 +193,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-control-room
 ```
 
 See [docs/control-room.md](docs/control-room.md).
+
+## Reboot Resilience
+
+Phase 0H adds startup verification, a Hermes Telegram heartbeat, and an external ntfy watchdog.
+
+Install or refresh it from the repo root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-startup-task.ps1 -RunAfterInstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-heartbeat-cron.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-watchdog-task.ps1 -RunNow
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-reboot-resilience.ps1
+```
+
+See [docs/phase0h-reboot-resilience.md](docs/phase0h-reboot-resilience.md).
 
 Current Control Room workflow:
 

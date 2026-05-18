@@ -90,7 +90,8 @@ function Start-ComposeStack {
 
 function Start-HermesGateway {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-        Fail "wsl.exe is not available"
+        Write-StartupLog "WARNING: wsl.exe is not available, skipping Hermes gateway"
+        return
     }
 
     Write-StartupLog "Ensuring WSL2 Hermes gateway is running"
@@ -147,13 +148,14 @@ exit 21
     $output = $wslScript | wsl.exe bash -s
     $exitCode = $LASTEXITCODE
     foreach ($line in $output) {
-        if ($line -match "token|secret|password") {
+        if ($line -match "token|secret|password|key|credential|authorization|bearer|ntfy|topic|webhook") {
             continue
         }
         Write-StartupLog "WSL: $line"
     }
     if ($exitCode -ne 0) {
-        Fail "Hermes gateway did not start"
+        Write-StartupLog "WARNING: Hermes gateway did not start, Docker stack remains available"
+        return
     }
 }
 

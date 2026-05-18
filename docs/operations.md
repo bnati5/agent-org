@@ -35,6 +35,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-startup-tas
 
 See [startup-automation.md](startup-automation.md).
 
+## Reboot Resilience And Watchdog
+
+Install or refresh the local reboot-resilience pieces:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-startup-task.ps1 -RunAfterInstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-heartbeat-cron.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-watchdog-task.ps1 -RunNow
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-reboot-resilience.ps1
+```
+
+The watchdog uses ntfy. If no topic exists, the installer writes a private random topic to local `.env` and saves the phone subscription URL under `runtime\watchdog\ntfy-subscribe-url.txt`.
+
+See [phase0h-reboot-resilience.md](phase0h-reboot-resilience.md).
+
 ## Stop
 
 ```powershell
@@ -167,7 +182,10 @@ Keep Telegram in polling mode for Phase 0C.
 Native Windows beta fallback:
 
 ```powershell
-irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex
+$installer = "$env:TEMP\hermes-install.ps1"
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 -OutFile $installer
+notepad $installer
+powershell -NoProfile -ExecutionPolicy Bypass -File $installer
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin-native.ps1
 hermes gateway setup
 hermes gateway run

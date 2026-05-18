@@ -117,7 +117,10 @@ The repo source remains authoritative. The script copies it to WSL2 under `~/.he
 Install native Windows Hermes from PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex
+$installer = "$env:TEMP\hermes-install.ps1"
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 -OutFile $installer
+notepad $installer
+powershell -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
 Open a new terminal, then install the plugin:

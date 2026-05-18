@@ -27,6 +27,8 @@ tailscale serve 3000
 
 Keep Docker bound to `127.0.0.1:3000`. Tailscale Serve forwards from your tailnet to the local service without changing the Docker port binding.
 
+Important: the Control Room proxy injects gateway and human approval headers server-side. Anyone who can reach the served Control Room can use that proxy authority. Use this only on a personal tailnet with device and user ACLs you control. Do not expose approval routes to shared tailnets, public tunnels, or webhook-style public URLs.
+
 Verify the page, API proxy, approval path, and local executor:
 
 ```powershell

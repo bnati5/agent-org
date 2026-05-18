@@ -47,6 +47,7 @@ Register-ScheduledTask `
 Write-Host "Installed scheduled task: $TaskName"
 Write-Host "Runs at logon for: $identity"
 Write-Host "Secrets are not stored in the task. Existing .env and WSL2 ~/.hermes/.env are used."
+Write-Host "Keep this repo writable only by your Windows user and Administrators. The task runs scripts from this repo."
 
 if ($RunAfterInstall) {
     Write-Host "Running startup task now"

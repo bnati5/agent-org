@@ -42,6 +42,14 @@ Phase 0E changes the direction from foundation-only to personal autonomy prep:
 - Permit browser and account automation only through explicit tool policies, audit records, and action budgets.
 - Keep purchases, financial actions, public posts, irreversible deletes, and messages to real people behind approval until the exact workflow is promoted.
 
+Phase 0H permits local reboot-resilience automation only:
+
+- Windows Task Scheduler may start the local stack at user logon.
+- Windows Task Scheduler may run the local health watchdog every 15 minutes.
+- Hermes cron may send a no-agent health heartbeat to Telegram every 6 hours.
+- ntfy may be used only for external health failure alerts, with topic values stored in local `.env`.
+- Do not add cloud hosting, paid alerting, public webhooks, or new platform services in Phase 0H.
+
 ## Security defaults
 
 - Store only `.env.example`, never `.env`.
