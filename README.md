@@ -103,6 +103,17 @@ For Phase 0C, set `ORG_CONTROL_GATEWAY_TOKEN` in `.env` before using Hermes. Kee
 
 All exposed ports bind to `127.0.0.1`.
 
+## Startup Automation
+
+Install the Windows logon task so Docker, Control Room, and WSL2 Hermes start without manual commands after you log in:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-startup-task.ps1 -RunAfterInstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-startup-task.ps1
+```
+
+See [docs/startup-automation.md](docs/startup-automation.md).
+
 ## Hermes And Telegram
 
 Phase 0C connects Hermes and Telegram through a repo-owned Hermes plugin. WSL2 is the current verified runtime. Native Windows Hermes is an accepted beta fallback when WSL2 becomes the blocker.
