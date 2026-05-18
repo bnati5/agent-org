@@ -69,7 +69,7 @@ docker compose up -d --build
 Start-Process http://127.0.0.1:3000
 ```
 
-Use Telegram for fast phone commands. Use the Control Room for dashboards, agent requests, action creation, approvals, repair hints, and audit inspection. The browser form needs the local `.env` values for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN`. The human approval token is only sent on approval calls.
+Use Telegram for fast phone commands. Use the Control Room for dashboards, chat, action creation, approvals, repair hints, and audit inspection. The browser does not ask for tokens. The Control Room Docker proxy reads the local `.env` values for `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN`. It injects the gateway token for `/api/*` and injects the human approval token only for the approve endpoint.
 
 See [control-room.md](control-room.md).
 
@@ -82,11 +82,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-control-room
 Operator smoke path:
 
 1. Open `http://127.0.0.1:3000`.
-2. Save both tokens in Settings.
-3. Send a short request from Ask the org.
-4. Create a `browser_read` local test page action.
-5. Approve it, then execute it from Details.
-6. Load the audit by request id.
+2. Send a short message from Talk to the org.
+3. Create a `browser_read` local test page action.
+4. Approve it, then execute it from Details.
+5. Load the audit by request id.
 
 ## Optional LiteLLM/Ollama smoke test
 

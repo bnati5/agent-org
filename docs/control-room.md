@@ -1,6 +1,6 @@
 # Local Control Room
 
-The Control Room is the local web interface for Agent Org. Telegram stays the quick command surface. The web UI is for status, agent requests, action creation, approval queues, work tracking, repair hints, and audit review.
+The Control Room is the local web interface for Agent Org. Telegram stays the quick command surface. The web UI is for chat, status, action creation, approval queues, work tracking, repair hints, and audit review.
 
 ## Run With Docker
 
@@ -43,23 +43,25 @@ npm run dev
 
 Dev mode also binds to `127.0.0.1:3000` and proxies `/api` to `org-control` on `127.0.0.1:8000`.
 
-## Tokens
+## Trusted Local Access
 
-The UI needs the local gateway token for protected API calls and the human approval token for approval actions. Both are entered into the browser at runtime and stored in browser `localStorage` only after you press Save.
+The UI no longer asks you to paste service tokens. The local Control Room proxy reads `.env` inside Docker and injects the required `org-control` headers server-side.
 
-Token handling rules:
+Rules:
 
 - Tokens are not stored in source code.
 - Tokens are not committed in env files.
-- Saved tokens are shown only by their last four characters.
-- Use Clear tokens to remove both tokens from this browser.
-- If the API returns 401, re-enter the tokens in Settings.
+- Tokens are not stored in browser `localStorage`.
+- The browser calls `/api/*` without auth headers.
+- The Docker proxy adds `X-Agent-Org-Token` before forwarding to `org-control`.
+- The Docker proxy adds `X-Agent-Org-Human-Token` only for the approve endpoint.
+- If the API returns 401, run token setup and rebuild the stack.
 
-Use the values from your local `.env`:
+Run this if the trusted proxy token is missing:
 
-```text
-ORG_CONTROL_GATEWAY_TOKEN
-HUMAN_APPROVAL_TOKEN
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-org-control-token.ps1 -MirrorToHermes
+docker compose up -d --build
 ```
 
 Do not paste tokens into chat, issue comments, docs, or commits.
@@ -68,7 +70,7 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 
 - Show `org-control` health.
 - Show configured model aliases from `/v1/models`.
-- Send a request to `org-control` and show the manager plus worker summaries.
+- Chat with `org-control` and show manager plus worker summaries.
 - Explain the current agent roles so the operator knows what each part does.
 - Create proposed actions through `POST /v1/actions/propose`.
 - List pending proposed actions from `/v1/actions`.
@@ -84,13 +86,11 @@ Tool execution still runs through `org-control`. The Control Room does not run s
 ## How To Use It
 
 1. Open `http://127.0.0.1:3000`.
-2. Paste `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` into Settings.
-3. Press Save tokens.
-4. Use Ask the org to send a local request and get a `request_id`.
-5. Use Create to propose a test action.
-6. Use Pending actions to approve or deny proposed work.
-7. Use Details to execute an approved action when the backend allows it.
-8. Use Audit to inspect the request history.
+2. Send a message in Talk to the org.
+3. Use Create to propose a test action.
+4. Use Pending actions to approve or deny proposed work.
+5. Use Details to execute an approved action when the backend allows it.
+6. Use Audit to inspect the request history.
 
 The safe smoke path is:
 

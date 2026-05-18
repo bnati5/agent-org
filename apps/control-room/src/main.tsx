@@ -6,16 +6,13 @@ import {
   Check,
   ClipboardList,
   Eye,
-  KeyRound,
   MessageSquareText,
   Play,
   Plus,
   RefreshCcw,
   Search,
   Send,
-  ShieldAlert,
   ShieldCheck,
-  Trash2,
   Wrench,
   X,
 } from "lucide-react";
@@ -23,8 +20,6 @@ import "./styles.css";
 
 const DEFAULT_API_BASE = "/api";
 const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE);
-const GATEWAY_TOKEN_KEY = "agent-org.gatewayToken";
-const HUMAN_TOKEN_KEY = "agent-org.humanToken";
 
 type HealthResponse = {
   status: string;
@@ -91,14 +86,17 @@ type OrgResponse = {
   policy_decisions: PolicyDecision[];
 };
 
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  request_id?: string;
+  workers?: WorkerResult[];
+};
+
 type ActionExecuteResponse = {
   action: ActionRecord;
   output: Record<string, unknown> | null;
-};
-
-type ConnectionState = {
-  gatewayToken: string;
-  humanToken: string;
 };
 
 type ApiError = {
@@ -181,21 +179,6 @@ function resolveApiBase(rawValue: string | undefined) {
   return DEFAULT_API_BASE;
 }
 
-function readConnection(): ConnectionState {
-  return {
-    gatewayToken: localStorage.getItem(GATEWAY_TOKEN_KEY) || "",
-    humanToken: localStorage.getItem(HUMAN_TOKEN_KEY) || "",
-  };
-}
-
-function maskToken(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return "not set";
-  }
-  return `saved, ending ${trimmed.slice(-4)}`;
-}
-
 function shortId(value: string) {
   return value.slice(0, 8);
 }
@@ -234,23 +217,15 @@ function safeActionDetails(action: ActionRecord) {
 
 async function apiFetch<T>(
   path: string,
-  connection: ConnectionState,
-  options: RequestInit & { includeHumanToken?: boolean } = {},
+  options: RequestInit = {},
 ): Promise<T> {
-  const { includeHumanToken = false, ...fetchOptions } = options;
-  const headers = new Headers(fetchOptions.headers || {});
+  const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
-  if (fetchOptions.body && !headers.has("Content-Type")) {
+  if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (connection.gatewayToken.trim()) {
-    headers.set("X-Agent-Org-Token", connection.gatewayToken.trim());
-  }
-  if (includeHumanToken && connection.humanToken.trim()) {
-    headers.set("X-Agent-Org-Human-Token", connection.humanToken.trim());
-  }
 
-  const response = await fetch(`${API_BASE}${path}`, { ...fetchOptions, headers });
+  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const text = await response.text();
   const data = text ? JSON.parse(text) : {};
   if (!response.ok) {
@@ -330,71 +305,19 @@ function StatusPanel({
   );
 }
 
-function SettingsPanel({
-  connection,
-  draft,
-  setConnection,
-  onSave,
-  onClear,
-}: {
-  connection: ConnectionState;
-  draft: ConnectionState;
-  setConnection: (next: ConnectionState) => void;
-  onSave: () => void;
-  onClear: () => void;
-}) {
+function TrustedAccessPanel() {
   return (
-    <section className="panel settings-panel">
+    <section className="panel trust-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Settings</p>
-          <h2>Runtime tokens</h2>
+          <p className="section-label">Access</p>
+          <h2>Trusted local mode</h2>
         </div>
-        <KeyRound size={19} />
+        <ShieldCheck size={19} />
       </div>
-
-      <div className="token-summary">
-        <div>
-          <span>Gateway token</span>
-          <strong>{maskToken(connection.gatewayToken)}</strong>
-        </div>
-        <div>
-          <span>Human token</span>
-          <strong>{maskToken(connection.humanToken)}</strong>
-        </div>
-      </div>
-
-      <label>
-        Gateway token
-        <input
-          type="password"
-          value={draft.gatewayToken}
-          onChange={(event) => setConnection({ ...draft, gatewayToken: event.target.value })}
-          placeholder={connection.gatewayToken ? "Paste replacement gateway token" : "Paste gateway token"}
-          autoComplete="off"
-        />
-      </label>
-
-      <label>
-        Human approval token
-        <input
-          type="password"
-          value={draft.humanToken}
-          onChange={(event) => setConnection({ ...draft, humanToken: event.target.value })}
-          placeholder={connection.humanToken ? "Paste replacement human token" : "Paste human token"}
-          autoComplete="off"
-        />
-      </label>
-
-      <div className="button-row">
-        <button className="button primary" type="button" onClick={onSave}>
-          <ShieldCheck size={16} />
-          Save tokens
-        </button>
-        <button className="button" type="button" onClick={onClear}>
-          <Trash2 size={16} />
-          Clear tokens
-        </button>
+      <div className="trust-card">
+        <strong>No token entry needed</strong>
+        <p>The local Control Room proxy adds the required headers inside Docker. Use this page like a normal chat and monitoring app.</p>
       </div>
     </section>
   );
@@ -453,58 +376,61 @@ function AgentGuidePanel() {
   );
 }
 
-function OrgRequestPanel({
-  response,
+function ChatPanel({
+  messages,
   onSubmit,
   busy,
 }: {
-  response: OrgResponse | null;
+  messages: ChatMessage[];
   onSubmit: (message: string) => void;
   busy: boolean;
 }) {
   const [message, setMessage] = useState("Run a simple smoke test and tell me what happened.");
 
   return (
-    <section className="panel request-panel">
+    <section className="panel chat-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Command</p>
-          <h2>Ask the org</h2>
+          <p className="section-label">Chat</p>
+          <h2>Talk to the org</h2>
         </div>
         <Send size={19} />
       </div>
 
+      <div className="chat-thread" aria-live="polite">
+        {messages.map((item) => (
+          <article className={`chat-message ${item.role}`} key={item.id}>
+            <div className="chat-bubble">
+              <p>{item.content}</p>
+              {item.request_id && <span className="chat-request">request {shortId(item.request_id)}</span>}
+            </div>
+            {item.workers && (
+              <div className="chat-workers">
+                {item.workers.map((worker) => (
+                  <div key={`${item.id}-${worker.agent}`}>
+                    <strong>{worker.agent}</strong>
+                    <span>{worker.content}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </article>
+        ))}
+      </div>
+
       <label>
-        Request
+        Message
         <textarea
           value={message}
           onChange={(event) => setMessage(event.target.value)}
-          placeholder="Tell the manager what to do"
+          placeholder="Ask the org what to do next"
           rows={4}
         />
       </label>
       <button className="button primary" type="button" onClick={() => onSubmit(message)} disabled={busy || !message.trim()}>
         <Send size={16} />
-        Send request
+        Send message
       </button>
-
-      {response && (
-        <div className="response-card">
-          <div className="row-main">
-            <strong>{response.manager}</strong>
-            <span>{shortId(response.request_id)}</span>
-          </div>
-          <p>{response.final_response}</p>
-          <div className="worker-list">
-            {response.workers.map((worker) => (
-              <div key={worker.agent}>
-                <strong>{worker.agent}</strong>
-                <span>{worker.content}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </section>
   );
 }
@@ -838,17 +764,20 @@ function AuditViewer({
 }
 
 function App() {
-  const [connection, setConnection] = useState<ConnectionState>(() => readConnection());
-  const [tokenDraft, setTokenDraft] = useState<ConnectionState>({ gatewayToken: "", humanToken: "" });
   const [system, setSystem] = useState<SystemState>(emptySystem);
   const [actions, setActions] = useState<ActionRecord[]>([]);
   const [selectedAction, setSelectedAction] = useState<ActionRecord | null>(null);
-  const [orgResponse, setOrgResponse] = useState<OrgResponse | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: "welcome",
+      role: "assistant",
+      content: "I am connected to org-control. Send a message and I will route it through the manager and workers.",
+    },
+  ]);
   const [auditRequestId, setAuditRequestId] = useState("");
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [auditJson, setAuditJson] = useState("");
   const [notice, setNotice] = useState("");
-  const [authPrompt, setAuthPrompt] = useState(false);
   const [busyStatus, setBusyStatus] = useState(false);
   const [busyActionId, setBusyActionId] = useState("");
   const [busyRequest, setBusyRequest] = useState(false);
@@ -857,8 +786,7 @@ function App() {
   function handleApiError(error: unknown) {
     const apiError = error as ApiError;
     if (apiError.status === 401) {
-      setAuthPrompt(true);
-      setNotice("Token rejected. Re-enter the gateway token or human token in Settings.");
+      setNotice("Trusted proxy rejected the request. Run token setup and rebuild the stack.");
       return;
     }
     setNotice(apiError.message || "Request failed.");
@@ -870,13 +798,12 @@ function App() {
     void loadAuditFor(action.request_id, false);
   }
 
-  async function refreshSystem(activeConnection = connection) {
+  async function refreshSystem() {
     setBusyStatus(true);
-    setAuthPrompt(false);
 
     const next: SystemState = { ...emptySystem };
     try {
-      const health = await apiFetch<HealthResponse>("/health", activeConnection);
+      const health = await apiFetch<HealthResponse>("/health");
       next.health = health.status === "ok" ? "ok" : "error";
       next.healthText = `${health.service}: ${health.status}`;
     } catch (error) {
@@ -885,13 +812,13 @@ function App() {
     }
 
     try {
-      const models = await apiFetch<ModelInfo[]>("/v1/models", activeConnection);
+      const models = await apiFetch<ModelInfo[]>("/v1/models");
       next.models = "ok";
       next.modelIds = models.map((model) => model.id);
       next.modelsText = `${models.length} aliases loaded`;
     } catch (error) {
       next.models = "error";
-      next.modelsText = (error as ApiError).status === 401 ? "Token required" : "Model check failed";
+      next.modelsText = (error as ApiError).status === 401 ? "Trusted proxy token missing" : "Model check failed";
       handleApiError(error);
     }
 
@@ -899,10 +826,9 @@ function App() {
     setBusyStatus(false);
   }
 
-  async function refreshActions(activeConnection = connection) {
-    setAuthPrompt(false);
+  async function refreshActions() {
     try {
-      const data = await apiFetch<{ actions: ActionRecord[] }>("/v1/actions", activeConnection);
+      const data = await apiFetch<{ actions: ActionRecord[] }>("/v1/actions");
       setActions(data.actions);
       setSelectedAction((current) => {
         if (!current) {
@@ -917,18 +843,36 @@ function App() {
 
   async function submitOrgRequest(message: string) {
     setBusyRequest(true);
-    setAuthPrompt(false);
+    const userMessage = message.trim();
+    const userId = crypto.randomUUID();
+    setChatMessages((current) => [
+      ...current,
+      {
+        id: userId,
+        role: "user",
+        content: userMessage,
+      },
+    ]);
     try {
-      const response = await apiFetch<OrgResponse>("/v1/org/request", connection, {
+      const response = await apiFetch<OrgResponse>("/v1/org/request", {
         method: "POST",
         body: JSON.stringify({
-          message: message.trim(),
+          message: userMessage,
           department: "general",
           requester: "user",
           source: "control_room",
         }),
       });
-      setOrgResponse(response);
+      setChatMessages((current) => [
+        ...current,
+        {
+          id: response.request_id,
+          role: "assistant",
+          content: response.final_response,
+          request_id: response.request_id,
+          workers: response.workers,
+        },
+      ]);
       setAuditRequestId(response.request_id);
       setNotice(`Request ${shortId(response.request_id)} completed.`);
       await refreshActions();
@@ -942,9 +886,8 @@ function App() {
 
   async function proposeAction(form: ActionFormState) {
     setBusyCreate(true);
-    setAuthPrompt(false);
     try {
-      const action = await apiFetch<ActionRecord>("/v1/actions/propose", connection, {
+      const action = await apiFetch<ActionRecord>("/v1/actions/propose", {
         method: "POST",
         body: JSON.stringify({
           proposer: "control_room",
@@ -969,15 +912,12 @@ function App() {
 
   async function approveAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
-    setAuthPrompt(false);
     try {
       const approved = await apiFetch<ActionRecord>(
         `/v1/actions/${action.action_id}/approve`,
-        connection,
         {
           method: "POST",
           body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
-          includeHumanToken: true,
         },
       );
       setSelectedAction(approved);
@@ -994,15 +934,12 @@ function App() {
 
   async function rejectAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
-    setAuthPrompt(false);
     try {
       const rejected = await apiFetch<ActionRecord>(
         `/v1/actions/${action.action_id}/reject`,
-        connection,
         {
           method: "POST",
           body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
-          includeHumanToken: true,
         },
       );
       setSelectedAction(rejected);
@@ -1019,11 +956,9 @@ function App() {
 
   async function executeAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
-    setAuthPrompt(false);
     try {
       const executed = await apiFetch<ActionExecuteResponse>(
         `/v1/actions/${action.action_id}/execute`,
-        connection,
         {
           method: "POST",
           body: JSON.stringify({ actor: "control_room" }),
@@ -1050,9 +985,8 @@ function App() {
   }
 
   async function loadAuditFor(requestId: string, showNotice = true) {
-    setAuthPrompt(false);
     try {
-      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/v1/audit/${requestId}`, connection);
+      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/v1/audit/${requestId}`);
       setAuditRecords(data.records);
       setAuditJson(JSON.stringify(data, null, 2));
       if (showNotice) {
@@ -1065,36 +999,9 @@ function App() {
     }
   }
 
-  function saveTokens() {
-    const nextConnection = {
-      gatewayToken: tokenDraft.gatewayToken.trim() || connection.gatewayToken.trim(),
-      humanToken: tokenDraft.humanToken.trim() || connection.humanToken.trim(),
-    };
-    localStorage.setItem(GATEWAY_TOKEN_KEY, nextConnection.gatewayToken);
-    localStorage.setItem(HUMAN_TOKEN_KEY, nextConnection.humanToken);
-    setConnection(nextConnection);
-    setTokenDraft({ gatewayToken: "", humanToken: "" });
-    setAuthPrompt(false);
-    setNotice("Tokens saved in this browser.");
-    void Promise.all([refreshSystem(nextConnection), refreshActions(nextConnection)]);
-  }
-
-  function clearTokens() {
-    localStorage.removeItem(GATEWAY_TOKEN_KEY);
-    localStorage.removeItem(HUMAN_TOKEN_KEY);
-    setConnection({ gatewayToken: "", humanToken: "" });
-    setTokenDraft({ gatewayToken: "", humanToken: "" });
-    setSystem(emptySystem);
-    setActions([]);
-    setSelectedAction(null);
-    setOrgResponse(null);
-    setAuditRecords([]);
-    setAuditJson("");
-    setAuthPrompt(true);
-    setNotice("Tokens cleared from this browser.");
-  }
-
   useEffect(() => {
+    localStorage.removeItem("agent-org.gatewayToken");
+    localStorage.removeItem("agent-org.humanToken");
     refreshSystem();
     refreshActions();
   }, []);
@@ -1113,33 +1020,20 @@ function App() {
       </header>
 
       {notice && (
-        <div className={`notice ${authPrompt ? "warning" : ""}`}>
+        <div className="notice">
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice("")}>Dismiss</button>
         </div>
       )}
 
-      {authPrompt && (
-        <div className="notice auth">
-          <ShieldAlert size={17} />
-          <span>Authentication needs attention. Re-enter tokens in Settings, then save and refresh.</span>
-        </div>
-      )}
-
       <section className="grid">
         <div className="left-column">
-          <SettingsPanel
-            connection={connection}
-            draft={tokenDraft}
-            setConnection={setTokenDraft}
-            onSave={saveTokens}
-            onClear={clearTokens}
-          />
+          <TrustedAccessPanel />
           <StatusPanel system={system} onRefresh={refreshSystem} busy={busyStatus} />
           <AgentGuidePanel />
         </div>
         <div className="middle-column">
-          <OrgRequestPanel response={orgResponse} onSubmit={(message) => void submitOrgRequest(message)} busy={busyRequest} />
+          <ChatPanel messages={chatMessages} onSubmit={(message) => void submitOrgRequest(message)} busy={busyRequest} />
           <CreateActionPanel onSubmit={(form) => void proposeAction(form)} busy={busyCreate} />
           <ActionsPanel
             actions={actions}
