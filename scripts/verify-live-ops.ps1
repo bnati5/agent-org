@@ -111,6 +111,7 @@ function Get-Sha256Hex {
 }
 
 $GatewayToken = ""
+$HumanApprovalToken = ""
 $WslOrgControlUrl = ""
 $PluginSmokeRequestId = ""
 
@@ -123,6 +124,11 @@ Invoke-Step "Protected token config" {
         Fail "ORG_CONTROL_GATEWAY_TOKEN is missing. Run scripts\setup-org-control-token.ps1 first."
     }
     Write-Host "ORG_CONTROL_GATEWAY_TOKEN: present"
+    $script:HumanApprovalToken = Get-DotEnvValue "HUMAN_APPROVAL_TOKEN"
+    if ([string]::IsNullOrWhiteSpace($script:HumanApprovalToken)) {
+        Fail "HUMAN_APPROVAL_TOKEN is missing. Run scripts\setup-org-control-token.ps1 first."
+    }
+    Write-Host "HUMAN_APPROVAL_TOKEN: present"
 }
 
 Invoke-Step "Docker health and loopback bindings" {
@@ -344,6 +350,7 @@ from pathlib import Path
 required = [
     "AGENT_ORG_CONTROL_URL",
     "AGENT_ORG_CONTROL_TOKEN",
+    "AGENT_ORG_CONTROL_HUMAN_TOKEN",
 ]
 optional = [
     "TELEGRAM_BOT_TOKEN",
@@ -367,6 +374,9 @@ for key in required + optional:
 token = data.get("AGENT_ORG_CONTROL_TOKEN", "").strip()
 if token:
     print("AGENT_ORG_CONTROL_TOKEN_SHA256=" + hashlib.sha256(token.encode("utf-8")).hexdigest())
+human_token = data.get("AGENT_ORG_CONTROL_HUMAN_TOKEN", "").strip()
+if human_token:
+    print("AGENT_ORG_CONTROL_HUMAN_TOKEN_SHA256=" + hashlib.sha256(human_token.encode("utf-8")).hexdigest())
 url = data.get("AGENT_ORG_CONTROL_URL", "").strip()
 if url:
     parsed = urlparse(url)
@@ -405,6 +415,15 @@ if url:
     $remoteHash = ($remoteHashLine -replace "^AGENT_ORG_CONTROL_TOKEN_SHA256=", "").Trim()
     if ($remoteHash -ne $localHash) {
         Fail "WSL2 AGENT_ORG_CONTROL_TOKEN does not match local ORG_CONTROL_GATEWAY_TOKEN"
+    }
+    $localHumanHash = Get-Sha256Hex $script:HumanApprovalToken
+    $remoteHumanHashLine = @($result.Output | Where-Object { $_ -like "AGENT_ORG_CONTROL_HUMAN_TOKEN_SHA256=*" }) | Select-Object -First 1
+    if (-not $remoteHumanHashLine) {
+        Fail "Could not verify mirrored AGENT_ORG_CONTROL_HUMAN_TOKEN hash"
+    }
+    $remoteHumanHash = ($remoteHumanHashLine -replace "^AGENT_ORG_CONTROL_HUMAN_TOKEN_SHA256=", "").Trim()
+    if ($remoteHumanHash -ne $localHumanHash) {
+        Fail "WSL2 AGENT_ORG_CONTROL_HUMAN_TOKEN does not match local HUMAN_APPROVAL_TOKEN"
     }
     if ($result.Output -contains "AGENT_ORG_CONTROL_URL_LOCAL=false") {
         Fail "WSL2 AGENT_ORG_CONTROL_URL must point to a local org-control endpoint"
