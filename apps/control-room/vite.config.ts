@@ -19,8 +19,7 @@ function isAllowedApiPath(rawPath = "") {
     /^\/api\/actions\/[^/]+$/.test(pathname) ||
     /^\/api\/actions\/[^/]+\/(approve|reject|execute)$/.test(pathname) ||
     /^\/api\/audit\/[^/]+$/.test(pathname) ||
-    pathname === "/api/org/request" ||
-    pathname === "/api/org/agent-message"
+    pathname === "/api/org/request"
   );
 }
 
@@ -46,9 +45,6 @@ function rewriteApiPath(rawPath: string) {
   }
   if (pathname === "/api/org/request") {
     return `/v1/org/request${query}`;
-  }
-  if (pathname === "/api/org/agent-message") {
-    return `/v1/org/agent-message${query}`;
   }
   return "/__blocked__";
 }
@@ -85,6 +81,9 @@ export default defineConfig(({ mode }) => {
           configure: (proxy) => {
             proxy.on("proxyReq", (proxyReq, req) => {
               proxyReq.setHeader("X-Agent-Org-Token", env.ORG_CONTROL_GATEWAY_TOKEN || "");
+              if (req.url === "/api/org/request") {
+                proxyReq.setHeader("X-Agent-Org-Surface", "control_room");
+              }
               if (req.url?.match(/^\/api\/actions\/[^/]+\/approve$/)) {
                 proxyReq.setHeader("X-Agent-Org-Human-Token", env.HUMAN_APPROVAL_TOKEN || "");
               }

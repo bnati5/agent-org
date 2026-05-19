@@ -82,6 +82,13 @@ def _privileged_sender_block(request: AgentMessageRequest) -> PolicyDecision:
     return evaluate_message(request)
 
 
+def _browser_safe_org_response(response: OrgResponse, request: Request) -> OrgResponse:
+    surface = request.headers.get("X-Agent-Org-Surface", "").strip().lower()
+    if surface == "control_room":
+        return response.model_copy(update={"handoffs": []})
+    return response
+
+
 def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry) -> APIRouter:
     router = APIRouter()
     actions = ActionLedger(settings=settings, audit=audit)
@@ -129,7 +136,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
         ]
 
     @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
-    def org_request(request: OrgRequest) -> OrgResponse:
+    def org_request(request: OrgRequest, http_request: Request) -> OrgResponse:
         request_id = str(uuid4())
         decision = evaluate_message(
             AgentMessageRequest(
@@ -168,7 +175,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
         runner = SupervisorRunner(settings=settings, audit=audit, llm=llm, handoffs=handoffs)
         response = runner.run(request_id=request_id, message=request.message, department=request.department)
         response.policy_decisions.insert(0, decision)
-        return response
+        return _browser_safe_org_response(response, http_request)
 
     @router.post(
         "/v1/org/policy/evaluate",

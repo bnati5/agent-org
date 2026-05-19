@@ -73,9 +73,8 @@ The Docker proxy exposes only these browser-facing API paths:
 - `POST /api/actions/{action_id}/execute`
 - `GET /api/audit/{request_id}`
 - `POST /api/org/request`
-- `POST /api/org/agent-message`
 
-Everything else under `/api/` returns `404`. Do not widen this list without a reviewed architecture decision. The frontend may render status and collect operator input, but `org-control` remains the policy, audit, and execution boundary.
+Everything else under `/api/` returns `404`. Browser calls to `/api/org/request` are marked as `control_room` surface calls, so privileged handoff ids are stripped before the response reaches the browser. Do not widen this list without a reviewed architecture decision. The frontend may render status and collect operator input, but `org-control` remains the policy, audit, and execution boundary.
 
 Run this if the trusted proxy token is missing:
 
@@ -91,13 +90,13 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 - Show `org-control` health.
 - Show configured model aliases from `/api/models`.
 - Chat with `org-control` and show manager plus worker summaries.
+- Track Control Room requests as visible work items with intake, manager, research, planning, and audit stages.
 - Explain the current agent roles so the operator knows what each part does.
 - Create proposed actions through `POST /api/actions/propose`.
-- List pending proposed actions from `/api/actions`.
+- List pending, approved, completed, rejected, and blocked actions from `/api/actions`.
 - Approve or deny pending actions.
 - Execute an approved action when `org-control` has a safe executor for it.
-- Summarize current action work by status and show recent items.
-- Show action details.
+- Show current action work, recent items, policy reason, execution eligibility, and result details.
 - Load the audit trail for any request id.
 - Show repair commands when status checks fail.
 
@@ -106,10 +105,10 @@ Tool execution still runs through `org-control`. The Control Room does not run s
 ## How To Use It
 
 1. Open `http://127.0.0.1:3000`.
-2. Send a message in Talk to the org.
-3. Use Create to propose a test action.
-4. Use Pending actions to approve or deny proposed work.
-5. Use Details to execute an approved action when the backend allows it.
+2. Write a prompt in Command, or click one of the prompt chips.
+3. Watch the request appear in Live work with stage status.
+4. Use Action queue to approve, deny, inspect, or execute work items.
+5. Use Selected to inspect the policy reason, stages, result, and request id.
 6. Use Audit to inspect the request history.
 
 The safe smoke path is:

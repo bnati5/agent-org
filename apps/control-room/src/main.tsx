@@ -2,19 +2,28 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Check,
+  CheckCircle2,
   ClipboardList,
+  Clock3,
+  Cpu,
   Eye,
+  FileText,
+  ListChecks,
   MessageSquareText,
   Play,
   Plus,
+  Radio,
   RefreshCcw,
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import "./styles.css";
 
@@ -119,6 +128,30 @@ type ActionFormState = {
   risk: ActionRisk;
 };
 
+type WorkItemStatus = "running" | "complete" | "error";
+
+type WorkItem = {
+  id: string;
+  request_id?: string;
+  prompt: string;
+  status: WorkItemStatus;
+  created_at: string;
+  final_response?: string;
+  manager?: string;
+  workers: WorkerResult[];
+  auditRecords: AuditRecord[];
+  error?: string;
+};
+
+type StageState = "waiting" | "active" | "complete" | "blocked";
+
+type Stage = {
+  key: string;
+  label: string;
+  state: StageState;
+  detail: string;
+};
+
 const emptySystem: SystemState = {
   health: "unknown",
   models: "unknown",
@@ -127,9 +160,18 @@ const emptySystem: SystemState = {
   modelIds: [],
 };
 
-const actionPresets: Array<ActionFormState & { label: string }> = [
+const promptChips = [
+  "Run a simple smoke test and tell me what happened.",
+  "What needs my approval right now?",
+  "Summarize what the bot is working on.",
+  "Create a safe local browser read test action.",
+  "Check system readiness and explain any problem.",
+];
+
+const actionPresets: Array<ActionFormState & { label: string; hint: string }> = [
   {
     label: "Read local page",
+    hint: "Safe local test",
     action_type: "browser_read",
     target: "agent-org://local-test-page",
     description: "Read the local test page.",
@@ -137,6 +179,7 @@ const actionPresets: Array<ActionFormState & { label: string }> = [
   },
   {
     label: "Read website",
+    hint: "Needs review",
     action_type: "browser_read",
     target: "https://example.com",
     description: "Read this public page and summarize what matters.",
@@ -144,6 +187,7 @@ const actionPresets: Array<ActionFormState & { label: string }> = [
   },
   {
     label: "Create account draft",
+    hint: "Draft only",
     action_type: "account_create",
     target: "service://example",
     description: "Prepare an account creation action for human review.",
@@ -151,6 +195,7 @@ const actionPresets: Array<ActionFormState & { label: string }> = [
   },
   {
     label: "Send message draft",
+    hint: "High risk",
     action_type: "message_send",
     target: "contact://review-required",
     description: "Draft a message send action for approval.",
@@ -192,8 +237,38 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
+function formatTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
 function statusText(status: ActionStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function queueLabel(status: ActionStatus) {
+  if (status === "proposed") {
+    return "Needs you";
+  }
+  if (status === "approved") {
+    return "Ready";
+  }
+  if (status === "executed") {
+    return "Done";
+  }
+  return "Closed";
+}
+
+function actionVerb(actionType: string) {
+  const labels: Record<string, string> = {
+    browser_read: "Read",
+    browser_write: "Write",
+    account_create: "Create account",
+    message_send: "Send message",
+  };
+  return labels[actionType] || actionType;
 }
 
 function safeActionDetails(action: ActionRecord) {
@@ -215,10 +290,7 @@ function safeActionDetails(action: ActionRecord) {
   };
 }
 
-async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {},
-): Promise<T> {
+async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
   if (options.body && !headers.has("Content-Type")) {
@@ -241,162 +313,306 @@ function Dot({ state }: { state: "unknown" | "ok" | "error" }) {
   return <span className={`dot ${state}`} aria-label={state} />;
 }
 
-function StatusPanel({
-  system,
-  onRefresh,
-  busy,
-}: {
-  system: SystemState;
-  onRefresh: () => void;
-  busy: boolean;
-}) {
-  const hasError = system.health === "error" || system.models === "error";
-
-  return (
-    <section className="panel status-panel">
-      <div className="panel-header">
-        <div>
-          <p className="section-label">System</p>
-          <h2>org-control status</h2>
-        </div>
-        <button className="icon-button" type="button" onClick={onRefresh} disabled={busy} aria-label="Refresh system status">
-          <RefreshCcw size={17} />
-        </button>
-      </div>
-
-      <div className="status-row">
-        <Dot state={system.health} />
-        <div>
-          <strong>/api/health</strong>
-          <span>{system.healthText}</span>
-        </div>
-      </div>
-      <div className="status-row">
-        <Dot state={system.models} />
-        <div>
-          <strong>/api/models</strong>
-          <span>{system.modelsText}</span>
-        </div>
-      </div>
-
-      <div className="alias-list">
-        {system.modelIds.length === 0 ? (
-          <span>No model aliases loaded.</span>
-        ) : (
-          system.modelIds.map((model) => <span key={model}>{model}</span>)
-        )}
-      </div>
-
-      <div className={`repair-card ${hasError ? "attention" : ""}`}>
-        <div className="repair-title">
-          <Wrench size={16} />
-          <strong>{hasError ? "Repair hints" : "Recovery ready"}</strong>
-        </div>
-        <p>
-          {hasError
-            ? "Run these from the repo root, then refresh status."
-            : "If status breaks after a restart, use these checks first."}
-        </p>
-        <code>docker compose ps</code>
-        <code>docker compose up -d --build</code>
-        <code>powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1</code>
-      </div>
-    </section>
-  );
+function StageDot({ state }: { state: StageState }) {
+  if (state === "complete") {
+    return <CheckCircle2 size={16} />;
+  }
+  if (state === "blocked") {
+    return <AlertTriangle size={16} />;
+  }
+  if (state === "active") {
+    return <Radio size={16} />;
+  }
+  return <Clock3 size={16} />;
 }
 
-function TrustedAccessPanel() {
-  return (
-    <section className="panel trust-panel">
-      <div className="panel-header">
-        <div>
-          <p className="section-label">Access</p>
-          <h2>Trusted local mode</h2>
-        </div>
-        <ShieldCheck size={19} />
-      </div>
-      <div className="trust-card">
-        <strong>No token entry needed</strong>
-        <p>The local Control Room proxy adds the required headers inside Docker. Use this page like a normal chat and monitoring app.</p>
-      </div>
-    </section>
-  );
-}
+function deriveRequestStages(item: WorkItem): Stage[] {
+  const hasManager = Boolean(item.final_response || item.manager || item.auditRecords.some((record) => record.from_agent.includes("manager")));
+  const hasResearch = item.workers.some((worker) => worker.agent === "research_worker");
+  const hasPlanning = item.workers.some((worker) => worker.agent === "planning_worker");
+  const hasAudit = item.auditRecords.length > 0;
+  const isError = item.status === "error";
 
-function AgentGuidePanel() {
-  const guideItems = [
+  const stages: Stage[] = [
     {
-      icon: <ShieldCheck size={16} />,
-      name: "org-control",
-      detail: "The policy gate. Every UI, Telegram command, and future surface talks here first.",
+      key: "intake",
+      label: "Intake",
+      state: "complete",
+      detail: "Request accepted by Control Room.",
     },
     {
-      icon: <Bot size={16} />,
-      name: "executive_manager",
-      detail: "Coordinates each request and chooses which worker should respond.",
+      key: "manager",
+      label: "Manager",
+      state: hasManager ? "complete" : item.status === "running" ? "active" : "waiting",
+      detail: item.manager || "executive_manager is coordinating.",
     },
     {
-      icon: <Search size={16} />,
-      name: "research_worker",
-      detail: "Finds constraints, facts, and missing information for the request.",
+      key: "research",
+      label: "Research",
+      state: hasResearch ? "complete" : hasManager && item.status === "running" ? "active" : "waiting",
+      detail: hasResearch ? "research_worker returned a summary." : "Waiting for research_worker.",
     },
     {
-      icon: <ClipboardList size={16} />,
-      name: "planning_worker",
-      detail: "Turns the request into ordered next steps and operator guidance.",
+      key: "planning",
+      label: "Planning",
+      state: hasPlanning ? "complete" : hasResearch && item.status === "running" ? "active" : "waiting",
+      detail: hasPlanning ? "planning_worker returned next steps." : "Waiting for planning_worker.",
     },
     {
-      icon: <MessageSquareText size={16} />,
-      name: "Telegram",
-      detail: "Quick phone commands. Use Control Room when you need context before approving.",
+      key: "audit",
+      label: "Audit",
+      state: hasAudit ? "complete" : item.status === "complete" ? "active" : "waiting",
+      detail: hasAudit ? `${item.auditRecords.length} audit records loaded.` : "Audit will load after completion.",
     },
   ];
 
+  if (isError) {
+    return stages.map((stage) => (stage.state === "active" || stage.state === "waiting" ? { ...stage, state: "blocked" } : stage));
+  }
+
+  return stages;
+}
+
+function deriveActionStages(action: ActionRecord): Stage[] {
+  const proposed = Boolean(action.created_at);
+  const approved = action.status === "approved" || action.status === "executed";
+  const executed = action.status === "executed";
+  const blocked = action.status === "blocked" || action.status === "rejected";
+
+  return [
+    {
+      key: "proposed",
+      label: "Proposed",
+      state: proposed ? "complete" : "waiting",
+      detail: `${action.proposer} proposed this action.`,
+    },
+    {
+      key: "policy",
+      label: "Policy",
+      state: action.decision.allowed ? "complete" : blocked ? "blocked" : "active",
+      detail: action.decision.reason,
+    },
+    {
+      key: "approval",
+      label: "Approval",
+      state: approved ? "complete" : action.status === "proposed" ? "active" : blocked ? "blocked" : "waiting",
+      detail: action.status === "proposed" ? "Waiting for your decision." : `Status is ${action.status}.`,
+    },
+    {
+      key: "execution",
+      label: "Execution",
+      state: executed ? "complete" : action.status === "approved" ? "active" : blocked ? "blocked" : "waiting",
+      detail: executed ? "Execution result is available." : "Runs only after approval.",
+    },
+  ];
+}
+
+function SystemStrip({
+  system,
+  actionCounts,
+  activeWorkCount,
+}: {
+  system: SystemState;
+  actionCounts: Record<ActionStatus, number>;
+  activeWorkCount: number;
+}) {
+  const systemOk = system.health === "ok" && system.models === "ok";
+
   return (
-    <section className="panel guide-panel">
-      <div className="panel-header">
+    <section className="system-strip" aria-label="System overview">
+      <div className="system-tile main">
+        <span className={`system-ring ${systemOk ? "ok" : "warn"}`}>
+          <Activity size={20} />
+        </span>
         <div>
-          <p className="section-label">Guide</p>
-          <h2>How the agent works</h2>
+          <span className="eyebrow">System</span>
+          <strong>{systemOk ? "Ready" : "Needs attention"}</strong>
+          <p>{system.healthText}</p>
         </div>
-        <Bot size={19} />
       </div>
-      <div className="guide-list">
-        {guideItems.map((item) => (
-          <div className="guide-row" key={item.name}>
-            <span>{item.icon}</span>
-            <div>
-              <strong>{item.name}</strong>
-              <p>{item.detail}</p>
-            </div>
-          </div>
+      <div className="system-tile">
+        <span className="system-ring blue">
+          <Cpu size={18} />
+        </span>
+        <div>
+          <span className="eyebrow">Models</span>
+          <strong>{system.modelIds.length || 0}</strong>
+          <p>{system.modelsText}</p>
+        </div>
+      </div>
+      <div className="system-tile">
+        <span className="system-ring amber">
+          <ListChecks size={18} />
+        </span>
+        <div>
+          <span className="eyebrow">Needs you</span>
+          <strong>{actionCounts.proposed}</strong>
+          <p>{actionCounts.approved} ready to run</p>
+        </div>
+      </div>
+      <div className="system-tile">
+        <span className="system-ring violet">
+          <Radio size={18} />
+        </span>
+        <div>
+          <span className="eyebrow">Now</span>
+          <strong>{activeWorkCount}</strong>
+          <p>active request{activeWorkCount === 1 ? "" : "s"}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CommandCenter({
+  onSubmit,
+  busy,
+}: {
+  onSubmit: (message: string) => void;
+  busy: boolean;
+}) {
+  const [message, setMessage] = useState("Run a simple smoke test and tell me what happened.");
+
+  function submit(value = message) {
+    const next = value.trim();
+    if (!next || busy) {
+      return;
+    }
+    onSubmit(next);
+    setMessage("");
+  }
+
+  return (
+    <section className="command-center">
+      <div className="command-copy">
+        <span className="eyebrow">Command</span>
+        <h2>Write one prompt. The manager handles the routing.</h2>
+      </div>
+      <div className="prompt-box">
+        <textarea
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          placeholder="Tell the agent what you want done"
+          rows={3}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              submit();
+            }
+          }}
+        />
+        <button className="button primary send-button" type="button" onClick={() => submit()} disabled={busy || !message.trim()}>
+          <Send size={17} />
+          {busy ? "Working" : "Send"}
+        </button>
+      </div>
+      <div className="prompt-chip-row">
+        {promptChips.map((chip) => (
+          <button className="prompt-chip" type="button" key={chip} onClick={() => submit(chip)} disabled={busy}>
+            <Sparkles size={14} />
+            {chip}
+          </button>
         ))}
       </div>
     </section>
   );
 }
 
-function ChatPanel({
-  messages,
-  onSubmit,
-  busy,
+function WorkstreamPanel({
+  workItems,
+  actions,
+  selectedWorkId,
+  onSelectWork,
+  onSelectAction,
 }: {
-  messages: ChatMessage[];
-  onSubmit: (message: string) => void;
-  busy: boolean;
+  workItems: WorkItem[];
+  actions: ActionRecord[];
+  selectedWorkId: string;
+  onSelectWork: (workItem: WorkItem) => void;
+  onSelectAction: (action: ActionRecord) => void;
 }) {
-  const [message, setMessage] = useState("Run a simple smoke test and tell me what happened.");
+  const recentActions = useMemo(
+    () => actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()).slice(0, 4),
+    [actions],
+  );
+  const items = workItems.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
+  return (
+    <section className="panel workstream-panel">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Live work</span>
+          <h2>Current running items and stages</h2>
+        </div>
+        <Radio size={19} />
+      </div>
+
+      {items.length === 0 ? (
+        <div className="empty-state compact">
+          Send a prompt to start a visible work item. Requests created from this browser appear here with real worker output and audit-backed stages.
+        </div>
+      ) : (
+        <div className="work-list">
+          {items.map((item) => (
+            <button
+              className={`work-card ${item.status} ${selectedWorkId === item.id ? "selected" : ""}`}
+              type="button"
+              key={item.id}
+              onClick={() => onSelectWork(item)}
+            >
+              <div className="work-card-head">
+                <span className={`status-pill ${item.status}`}>{item.status}</span>
+                <span>{formatTime(item.created_at)}</span>
+              </div>
+              <strong>{item.prompt}</strong>
+              <StageTrack stages={deriveRequestStages(item)} />
+              {item.request_id && <span className="mono-link">request {shortId(item.request_id)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {recentActions.length > 0 && (
+        <div className="related-actions">
+          <div className="mini-heading">
+            <ClipboardList size={15} />
+            <span>Recent action items</span>
+          </div>
+          {recentActions.map((action) => (
+            <button className="mini-action" type="button" key={action.action_id} onClick={() => onSelectAction(action)}>
+              <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
+              <strong>{actionVerb(action.action_type)}</strong>
+              <span>{shortId(action.action_id)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function StageTrack({ stages }: { stages: Stage[] }) {
+  return (
+    <div className="stage-track">
+      {stages.map((stage) => (
+        <div className={`stage-dot ${stage.state}`} key={stage.key} title={`${stage.label}: ${stage.detail}`}>
+          <StageDot state={stage.state} />
+          <span>{stage.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChatPanel({ messages }: { messages: ChatMessage[] }) {
   return (
     <section className="panel chat-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Chat</p>
-          <h2>Talk to the org</h2>
+          <span className="eyebrow">Conversation</span>
+          <h2>Manager replies</h2>
         </div>
-        <Send size={19} />
+        <MessageSquareText size={19} />
       </div>
-
       <div className="chat-thread" aria-live="polite">
         {messages.map((item) => (
           <article className={`chat-message ${item.role}`} key={item.id}>
@@ -417,25 +633,11 @@ function ChatPanel({
           </article>
         ))}
       </div>
-
-      <label>
-        Message
-        <textarea
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          placeholder="Ask the org what to do next"
-          rows={4}
-        />
-      </label>
-      <button className="button primary" type="button" onClick={() => onSubmit(message)} disabled={busy || !message.trim()}>
-        <Send size={16} />
-        Send message
-      </button>
     </section>
   );
 }
 
-function CreateActionPanel({
+function ActionComposer({
   onSubmit,
   busy,
 }: {
@@ -445,30 +647,28 @@ function CreateActionPanel({
   const [form, setForm] = useState<ActionFormState>(actionPresets[0]);
 
   return (
-    <section className="panel create-panel">
+    <section className="panel action-composer">
       <div className="panel-header">
         <div>
-          <p className="section-label">Create</p>
-          <h2>Propose an action</h2>
+          <span className="eyebrow">Create</span>
+          <h2>Add an action to the queue</h2>
         </div>
         <Plus size={19} />
       </div>
 
-      <div className="preset-row">
+      <div className="preset-grid">
         {actionPresets.map((preset) => (
-          <button className="button small" type="button" key={preset.label} onClick={() => setForm(preset)}>
-            {preset.label}
+          <button className="preset-card" type="button" key={preset.label} onClick={() => setForm(preset)}>
+            <strong>{preset.label}</strong>
+            <span>{preset.hint}</span>
           </button>
         ))}
       </div>
 
       <div className="form-grid">
         <label>
-          Action type
-          <select
-            value={form.action_type}
-            onChange={(event) => setForm({ ...form, action_type: event.target.value as ActionType })}
-          >
+          Action
+          <select value={form.action_type} onChange={(event) => setForm({ ...form, action_type: event.target.value as ActionType })}>
             <option value="browser_read">browser_read</option>
             <option value="browser_write">browser_write</option>
             <option value="account_create">account_create</option>
@@ -484,21 +684,14 @@ function CreateActionPanel({
           </select>
         </label>
       </div>
-
       <label>
         Target
         <input value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value })} />
       </label>
-
       <label>
         Description
-        <textarea
-          value={form.description}
-          onChange={(event) => setForm({ ...form, description: event.target.value })}
-          rows={3}
-        />
+        <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows={3} />
       </label>
-
       <button
         className="button primary"
         type="button"
@@ -512,75 +705,14 @@ function CreateActionPanel({
   );
 }
 
-function WorkOverviewPanel({
-  actions,
-  onSelect,
-}: {
-  actions: ActionRecord[];
-  onSelect: (action: ActionRecord) => void;
-}) {
-  const counts = useMemo(() => {
-    const next: Record<ActionStatus, number> = {
-      proposed: 0,
-      approved: 0,
-      rejected: 0,
-      executed: 0,
-      blocked: 0,
-    };
-    for (const action of actions) {
-      next[action.status] += 1;
-    }
-    return next;
-  }, [actions]);
-
-  const latest = useMemo(
-    () => actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()).slice(0, 5),
-    [actions],
-  );
-
-  return (
-    <section className="panel work-panel">
-      <div className="panel-header">
-        <div>
-          <p className="section-label">Work</p>
-          <h2>What the bot is working on</h2>
-        </div>
-        <Activity size={19} />
-      </div>
-
-      <div className="count-grid">
-        {(Object.keys(counts) as ActionStatus[]).map((status) => (
-          <div key={status}>
-            <strong>{counts[status]}</strong>
-            <span>{statusText(status)}</span>
-          </div>
-        ))}
-      </div>
-
-      {latest.length === 0 ? (
-        <div className="empty-state">No action work has been recorded yet.</div>
-      ) : (
-        <div className="compact-list">
-          {latest.map((action) => (
-            <button className="compact-row" type="button" key={action.action_id} onClick={() => onSelect(action)}>
-              <span className={`status-pill ${action.status}`}>{action.status}</span>
-              <strong>{action.action_type}</strong>
-              <span>{shortId(action.action_id)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function ActionsPanel({
+function ActionQueue({
   actions,
   selectedActionId,
   onRefresh,
   onSelect,
   onApprove,
   onReject,
+  onExecute,
   busyActionId,
 }: {
   actions: ActionRecord[];
@@ -589,49 +721,81 @@ function ActionsPanel({
   onSelect: (action: ActionRecord) => void;
   onApprove: (action: ActionRecord) => void;
   onReject: (action: ActionRecord) => void;
+  onExecute: (action: ActionRecord) => void;
   busyActionId: string;
 }) {
-  const pending = useMemo(
-    () =>
-      actions
-        .filter((action) => action.status === "proposed")
-        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()),
-    [actions],
-  );
+  const [filter, setFilter] = useState<"needs_you" | "ready" | "all">("needs_you");
+  const filtered = useMemo(() => {
+    const sorted = actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+    if (filter === "needs_you") {
+      return sorted.filter((action) => action.status === "proposed");
+    }
+    if (filter === "ready") {
+      return sorted.filter((action) => action.status === "approved");
+    }
+    return sorted;
+  }, [actions, filter]);
+
+  const counts = useMemo(() => countActions(actions), [actions]);
 
   return (
-    <section className="panel actions-panel">
+    <section className="panel action-queue">
       <div className="panel-header">
         <div>
-          <p className="section-label">Queue</p>
-          <h2>Pending actions</h2>
+          <span className="eyebrow">Approvals</span>
+          <h2>Action queue</h2>
         </div>
-        <button className="icon-button" type="button" onClick={onRefresh} aria-label="Refresh pending actions">
+        <button className="icon-button" type="button" onClick={onRefresh} aria-label="Refresh actions">
           <RefreshCcw size={17} />
         </button>
       </div>
 
-      {pending.length === 0 ? (
-        <div className="empty-state">No pending actions. Use Create to add a test item or send a request from Telegram.</div>
+      <div className="segmented">
+        <button className={filter === "needs_you" ? "active" : ""} type="button" onClick={() => setFilter("needs_you")}>
+          Needs you <span>{counts.proposed}</span>
+        </button>
+        <button className={filter === "ready" ? "active" : ""} type="button" onClick={() => setFilter("ready")}>
+          Ready <span>{counts.approved}</span>
+        </button>
+        <button className={filter === "all" ? "active" : ""} type="button" onClick={() => setFilter("all")}>
+          All <span>{actions.length}</span>
+        </button>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="empty-state compact">No matching actions right now.</div>
       ) : (
-        <div className="action-list">
-          {pending.map((action) => (
-            <article className={`action-row ${selectedActionId === action.action_id ? "selected" : ""}`} key={action.action_id}>
-              <div className="row-main">
-                <strong>{action.action_type}</strong>
-                <span>{shortId(action.action_id)}</span>
-              </div>
+        <div className="queue-list">
+          {filtered.map((action) => (
+            <article className={`queue-card ${selectedActionId === action.action_id ? "selected" : ""}`} key={action.action_id}>
+              <button className="queue-main" type="button" onClick={() => onSelect(action)}>
+                <div>
+                  <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
+                  <strong>{actionVerb(action.action_type)}</strong>
+                </div>
+                <span className="mono-link">{shortId(action.action_id)}</span>
+              </button>
               <p>{action.description}</p>
-              <div className="target-line">{action.target}</div>
-              <div className="row-actions">
-                <button className="button small" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
-                  <Check size={15} />
-                  Approve
-                </button>
-                <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
-                  <X size={15} />
-                  Deny
-                </button>
+              <span className="target-line">{action.target}</span>
+              <div className="queue-buttons">
+                {action.status === "proposed" && (
+                  <>
+                    <button className="button small primary" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
+                      <Check size={15} />
+                      Approve
+                    </button>
+                    <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
+                      <X size={15} />
+                      Deny
+                    </button>
+                  </>
+                )}
+                {action.status === "approved" && (
+                  <button className="button small primary" type="button" onClick={() => onExecute(action)} disabled={busyActionId === action.action_id}>
+                    <Play size={15} />
+                    Execute
+                  </button>
+                )}
                 <button className="button small" type="button" onClick={() => onSelect(action)}>
                   <Eye size={15} />
                   Details
@@ -647,61 +811,109 @@ function ActionsPanel({
 
 function DetailsPanel({
   action,
+  workItem,
   onExecute,
   busyActionId,
 }: {
   action: ActionRecord | null;
+  workItem: WorkItem | null;
   onExecute: (action: ActionRecord) => void;
   busyActionId: string;
 }) {
+  if (action) {
+    const stages = deriveActionStages(action);
+    return (
+      <section className="panel details-panel">
+        <div className="panel-header">
+          <div>
+            <span className="eyebrow">Selected</span>
+            <h2>{`${actionVerb(action.action_type)} ${shortId(action.action_id)}`}</h2>
+          </div>
+          <ClipboardList size={19} />
+        </div>
+        <StageTrack stages={stages} />
+        <div className="detail-grid">
+          <div>
+            <span>Status</span>
+            <strong>{action.status}</strong>
+          </div>
+          <div>
+            <span>Risk</span>
+            <strong>{action.risk}</strong>
+          </div>
+          <div>
+            <span>Request id</span>
+            <strong>{action.request_id}</strong>
+          </div>
+          <div>
+            <span>Updated</span>
+            <strong>{formatDate(action.updated_at)}</strong>
+          </div>
+        </div>
+        <div className="reason-box">{action.decision.reason}</div>
+        {action.status === "approved" && (
+          <button className="button primary" type="button" onClick={() => onExecute(action)} disabled={busyActionId === action.action_id}>
+            <Play size={16} />
+            Execute approved action
+          </button>
+        )}
+        {action.result && (
+          <div className="result-box">
+            <strong>Execution result</strong>
+            <pre>{JSON.stringify(action.result, null, 2)}</pre>
+          </div>
+        )}
+        <pre>{JSON.stringify(safeActionDetails(action), null, 2)}</pre>
+      </section>
+    );
+  }
+
+  if (workItem) {
+    return (
+      <section className="panel details-panel">
+        <div className="panel-header">
+          <div>
+            <span className="eyebrow">Selected</span>
+            <h2>{workItem.request_id ? `Request ${shortId(workItem.request_id)}` : "Running request"}</h2>
+          </div>
+          <FileText size={19} />
+        </div>
+        <StageTrack stages={deriveRequestStages(workItem)} />
+        <div className="detail-grid">
+          <div>
+            <span>Status</span>
+            <strong>{workItem.status}</strong>
+          </div>
+          <div>
+            <span>Started</span>
+            <strong>{formatDate(workItem.created_at)}</strong>
+          </div>
+        </div>
+        <div className="reason-box">{workItem.final_response || workItem.error || "The manager is still working on this request."}</div>
+        {workItem.workers.length > 0 && (
+          <div className="worker-stack">
+            {workItem.workers.map((worker) => (
+              <div key={`${workItem.id}-${worker.agent}`}>
+                <strong>{worker.agent}</strong>
+                <p>{worker.content}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section className="panel details-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Details</p>
-          <h2>{action ? `${action.action_type} ${shortId(action.action_id)}` : "Select an action"}</h2>
+          <span className="eyebrow">Selected</span>
+          <h2>Nothing selected</h2>
         </div>
-        <ClipboardList size={19} />
+        <Eye size={19} />
       </div>
-
-      {!action ? (
-        <div className="empty-state">Use Details on a pending or recent action to inspect the policy decision and request id.</div>
-      ) : (
-        <div className="detail-stack">
-          <div className="detail-grid">
-            <div>
-              <span>Status</span>
-              <strong>{action.status}</strong>
-            </div>
-            <div>
-              <span>Risk</span>
-              <strong>{action.risk}</strong>
-            </div>
-            <div>
-              <span>Request id</span>
-              <strong>{action.request_id}</strong>
-            </div>
-            <div>
-              <span>Updated</span>
-              <strong>{formatDate(action.updated_at)}</strong>
-            </div>
-          </div>
-          <div className="reason-box">{action.decision.reason}</div>
-          {action.status === "approved" && (
-            <button className="button primary" type="button" onClick={() => onExecute(action)} disabled={busyActionId === action.action_id}>
-              <Play size={16} />
-              Execute approved action
-            </button>
-          )}
-          {action.result && (
-            <div className="result-box">
-              <strong>Execution result</strong>
-              <pre>{JSON.stringify(action.result, null, 2)}</pre>
-            </div>
-          )}
-          <pre>{JSON.stringify(safeActionDetails(action), null, 2)}</pre>
-        </div>
-      )}
+      <div className="empty-state compact">Click a request or action to see stages, audit context, policy reason, and execution output.</div>
     </section>
   );
 }
@@ -723,24 +935,17 @@ function AuditViewer({
     <section className="panel audit-panel">
       <div className="panel-header">
         <div>
-          <p className="section-label">Audit</p>
-          <h2>Request audit viewer</h2>
+          <span className="eyebrow">Audit</span>
+          <h2>Request timeline</h2>
         </div>
         <Search size={19} />
       </div>
-
       <div className="audit-search">
-        <input
-          value={auditRequestId}
-          onChange={(event) => setAuditRequestId(event.target.value)}
-          placeholder="Paste request_id"
-          aria-label="Audit request id"
-        />
+        <input value={auditRequestId} onChange={(event) => setAuditRequestId(event.target.value)} placeholder="Paste request_id" aria-label="Audit request id" />
         <button className="button primary" type="button" onClick={onLoad} disabled={!auditRequestId.trim()}>
-          Load audit
+          Load
         </button>
       </div>
-
       {auditRecords.length > 0 && (
         <div className="timeline">
           {auditRecords.map((record, index) => (
@@ -757,21 +962,127 @@ function AuditViewer({
           ))}
         </div>
       )}
-
       <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
     </section>
   );
+}
+
+function AgentMapPanel({ system }: { system: SystemState }) {
+  const agents: Array<{
+    icon: React.ReactNode;
+    name: string;
+    detail: string;
+    state: "unknown" | "ok" | "error";
+  }> = [
+    {
+      icon: <ShieldCheck size={16} />,
+      name: "org-control",
+      detail: "Policy, audit, and execution gate.",
+      state: system.health === "ok" ? "ok" : system.health,
+    },
+    {
+      icon: <Bot size={16} />,
+      name: "executive_manager",
+      detail: "Routes prompts to workers.",
+      state: "ok" as const,
+    },
+    {
+      icon: <Search size={16} />,
+      name: "research_worker",
+      detail: "Checks facts and constraints.",
+      state: "ok" as const,
+    },
+    {
+      icon: <ClipboardList size={16} />,
+      name: "planning_worker",
+      detail: "Turns output into steps.",
+      state: "ok" as const,
+    },
+  ];
+
+  return (
+    <section className="panel agent-map">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Agents</span>
+          <h2>Who does what</h2>
+        </div>
+        <Bot size={19} />
+      </div>
+      <div className="agent-list">
+        {agents.map((agent) => (
+          <div className="agent-row" key={agent.name}>
+            <span className="agent-icon">{agent.icon}</span>
+            <div>
+              <strong>{agent.name}</strong>
+              <p>{agent.detail}</p>
+            </div>
+            <Dot state={agent.state} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function RepairPanel({
+  hasError,
+  onAsk,
+}: {
+  hasError: boolean;
+  onAsk: (message: string) => void;
+}) {
+  return (
+    <section className={`panel repair-panel ${hasError ? "attention" : ""}`}>
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Recovery</span>
+          <h2>{hasError ? "Fix path ready" : "Self-check route"}</h2>
+        </div>
+        <Wrench size={19} />
+      </div>
+      <p>
+        {hasError
+          ? "The UI can ask the manager to diagnose the problem. Actual repair actions still go through the queue."
+          : "Use this when something feels off. It creates a normal audited request."}
+      </p>
+      <button className="button" type="button" onClick={() => onAsk("Check system readiness and propose the safest repair path.")}>
+        <Zap size={16} />
+        Diagnose
+      </button>
+      <div className="command-stack">
+        <code>docker compose ps</code>
+        <code>docker compose up -d --build</code>
+      </div>
+    </section>
+  );
+}
+
+function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
+  const next: Record<ActionStatus, number> = {
+    proposed: 0,
+    approved: 0,
+    rejected: 0,
+    executed: 0,
+    blocked: 0,
+  };
+  for (const action of actions) {
+    next[action.status] += 1;
+  }
+  return next;
 }
 
 function App() {
   const [system, setSystem] = useState<SystemState>(emptySystem);
   const [actions, setActions] = useState<ActionRecord[]>([]);
   const [selectedAction, setSelectedAction] = useState<ActionRecord | null>(null);
+  const [selectedWorkId, setSelectedWorkId] = useState("");
+  const [workItems, setWorkItems] = useState<WorkItem[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
       role: "assistant",
-      content: "I am connected to org-control. Send a message and I will route it through the manager and workers.",
+      content: "Send one prompt. I will route it through org-control, show the work stages, and put anything risky in the approval queue.",
     },
   ]);
   const [auditRequestId, setAuditRequestId] = useState("");
@@ -782,6 +1093,11 @@ function App() {
   const [busyActionId, setBusyActionId] = useState("");
   const [busyRequest, setBusyRequest] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+
+  const actionCounts = useMemo(() => countActions(actions), [actions]);
+  const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
+  const activeWorkCount = workItems.filter((item) => item.status === "running").length;
+  const hasSystemError = system.health === "error" || system.models === "error";
 
   function handleApiError(error: unknown) {
     const apiError = error as ApiError;
@@ -794,14 +1110,29 @@ function App() {
 
   function selectAction(action: ActionRecord) {
     setSelectedAction(action);
+    setSelectedWorkId("");
     setAuditRequestId(action.request_id);
     void loadAuditFor(action.request_id, false);
   }
 
+  function selectWork(item: WorkItem) {
+    setSelectedWorkId(item.id);
+    setSelectedAction(null);
+    if (item.request_id) {
+      setAuditRequestId(item.request_id);
+      if (item.auditRecords.length === 0) {
+        void loadAuditFor(item.request_id, false);
+      } else {
+        setAuditRecords(item.auditRecords);
+        setAuditJson(JSON.stringify({ request_id: item.request_id, records: item.auditRecords }, null, 2));
+      }
+    }
+  }
+
   async function refreshSystem() {
     setBusyStatus(true);
-
     const next: SystemState = { ...emptySystem };
+
     try {
       const health = await apiFetch<HealthResponse>("/health");
       next.health = health.status === "ok" ? "ok" : "error";
@@ -841,18 +1172,37 @@ function App() {
     }
   }
 
+  async function refreshAll() {
+    await Promise.all([refreshSystem(), refreshActions()]);
+  }
+
   async function submitOrgRequest(message: string) {
     setBusyRequest(true);
     const userMessage = message.trim();
-    const userId = crypto.randomUUID();
+    const localId = crypto.randomUUID();
+    const startedAt = new Date().toISOString();
+
+    const runningItem: WorkItem = {
+      id: localId,
+      prompt: userMessage,
+      status: "running",
+      created_at: startedAt,
+      workers: [],
+      auditRecords: [],
+    };
+
+    setWorkItems((current) => [runningItem, ...current].slice(0, 12));
+    setSelectedWorkId(localId);
+    setSelectedAction(null);
     setChatMessages((current) => [
       ...current,
       {
-        id: userId,
+        id: crypto.randomUUID(),
         role: "user",
         content: userMessage,
       },
     ]);
+
     try {
       const response = await apiFetch<OrgResponse>("/org/request", {
         method: "POST",
@@ -863,6 +1213,22 @@ function App() {
           source: "control_room",
         }),
       });
+      const records = await loadAuditFor(response.request_id, false);
+      setWorkItems((current) =>
+        current.map((item) =>
+          item.id === localId
+            ? {
+                ...item,
+                request_id: response.request_id,
+                status: "complete",
+                final_response: response.final_response,
+                manager: response.manager,
+                workers: response.workers,
+                auditRecords: records,
+              }
+            : item,
+        ),
+      );
       setChatMessages((current) => [
         ...current,
         {
@@ -876,8 +1242,10 @@ function App() {
       setAuditRequestId(response.request_id);
       setNotice(`Request ${shortId(response.request_id)} completed.`);
       await refreshActions();
-      await loadAuditFor(response.request_id, false);
     } catch (error) {
+      setWorkItems((current) =>
+        current.map((item) => (item.id === localId ? { ...item, status: "error", error: (error as ApiError).message || "Request failed" } : item)),
+      );
       handleApiError(error);
     } finally {
       setBusyRequest(false);
@@ -899,6 +1267,7 @@ function App() {
         }),
       });
       setSelectedAction(action);
+      setSelectedWorkId("");
       setAuditRequestId(action.request_id);
       setNotice(`${statusText(action.status)} ${shortId(action.action_id)}.`);
       await refreshActions();
@@ -913,14 +1282,12 @@ function App() {
   async function approveAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const approved = await apiFetch<ActionRecord>(
-        `/actions/${action.action_id}/approve`,
-        {
-          method: "POST",
-          body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
-        },
-      );
+      const approved = await apiFetch<ActionRecord>(`/actions/${action.action_id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
+      });
       setSelectedAction(approved);
+      setSelectedWorkId("");
       setAuditRequestId(approved.request_id);
       setNotice(`Approved ${shortId(approved.action_id)}.`);
       await refreshActions();
@@ -935,14 +1302,12 @@ function App() {
   async function rejectAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const rejected = await apiFetch<ActionRecord>(
-        `/actions/${action.action_id}/reject`,
-        {
-          method: "POST",
-          body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
-        },
-      );
+      const rejected = await apiFetch<ActionRecord>(`/actions/${action.action_id}/reject`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
+      });
       setSelectedAction(rejected);
+      setSelectedWorkId("");
       setAuditRequestId(rejected.request_id);
       setNotice(`Denied ${shortId(rejected.action_id)}.`);
       await refreshActions();
@@ -957,20 +1322,14 @@ function App() {
   async function executeAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const executed = await apiFetch<ActionExecuteResponse>(
-        `/actions/${action.action_id}/execute`,
-        {
-          method: "POST",
-          body: JSON.stringify({ actor: "control_room" }),
-        },
-      );
+      const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "control_room" }),
+      });
       setSelectedAction(executed.action);
+      setSelectedWorkId("");
       setAuditRequestId(executed.action.request_id);
-      setNotice(
-        executed.output
-          ? `Executed ${shortId(executed.action.action_id)}.`
-          : `Execution blocked for ${shortId(executed.action.action_id)}.`,
-      );
+      setNotice(executed.output ? `Executed ${shortId(executed.action.action_id)}.` : `Execution blocked for ${shortId(executed.action.action_id)}.`);
       await refreshActions();
       await loadAuditFor(executed.action.request_id, false);
     } catch (error) {
@@ -984,76 +1343,103 @@ function App() {
     await loadAuditFor(auditRequestId.trim());
   }
 
-  async function loadAuditFor(requestId: string, showNotice = true) {
+  async function loadAuditFor(requestId: string, showNotice = true): Promise<AuditRecord[]> {
     try {
       const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/audit/${requestId}`);
       setAuditRecords(data.records);
       setAuditJson(JSON.stringify(data, null, 2));
+      setWorkItems((current) =>
+        current.map((item) => (item.request_id === requestId ? { ...item, auditRecords: data.records } : item)),
+      );
       if (showNotice) {
         setNotice(`Loaded ${data.records.length} audit records.`);
       }
+      return data.records;
     } catch (error) {
       setAuditRecords([]);
       setAuditJson("");
       handleApiError(error);
+      return [];
     }
   }
 
   useEffect(() => {
     localStorage.removeItem("agent-org.gatewayToken");
     localStorage.removeItem("agent-org.humanToken");
-    refreshSystem();
-    refreshActions();
+    void refreshAll();
   }, []);
 
   return (
     <main className="app-shell">
       <header className="topbar">
         <div>
+          <span className="eyebrow">Local operator console</span>
           <h1>Agent Org Control Room</h1>
-          <p>Operator surface for local status, agent requests, approvals, work tracking, and audit review.</p>
+          <p>Prompt the agent, watch stages, approve queued actions, and inspect audit trails from one surface.</p>
         </div>
-        <button className="button" type="button" onClick={() => void Promise.all([refreshSystem(), refreshActions()])}>
-          <RefreshCcw size={16} />
-          Refresh all
-        </button>
+        <div className="topbar-actions">
+          <span className="mode-pill">
+            <ShieldCheck size={15} />
+            Trusted proxy
+          </span>
+          <button className="button" type="button" onClick={() => void refreshAll()} disabled={busyStatus}>
+            <RefreshCcw size={16} />
+            Refresh all
+          </button>
+        </div>
       </header>
 
       {notice && (
         <div className="notice">
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice("")}>Dismiss</button>
+          <button type="button" onClick={() => setNotice("")}>
+            Dismiss
+          </button>
         </div>
       )}
 
-      <section className="grid">
-        <div className="left-column">
-          <TrustedAccessPanel />
-          <StatusPanel system={system} onRefresh={refreshSystem} busy={busyStatus} />
-          <AgentGuidePanel />
+      <SystemStrip
+        system={system}
+        actionCounts={actionCounts}
+        activeWorkCount={activeWorkCount}
+      />
+
+      <CommandCenter onSubmit={(message) => void submitOrgRequest(message)} busy={busyRequest} />
+
+      <section className="operator-grid">
+        <div className="left-rail">
+          <AgentMapPanel system={system} />
+          <RepairPanel hasError={hasSystemError} onAsk={(message) => void submitOrgRequest(message)} />
+          <ActionComposer onSubmit={(form) => void proposeAction(form)} busy={busyCreate} />
         </div>
-        <div className="middle-column">
-          <ChatPanel messages={chatMessages} onSubmit={(message) => void submitOrgRequest(message)} busy={busyRequest} />
-          <CreateActionPanel onSubmit={(form) => void proposeAction(form)} busy={busyCreate} />
-          <ActionsPanel
+        <div className="center-stage">
+          <WorkstreamPanel
+            workItems={workItems}
+            actions={actions}
+            selectedWorkId={selectedWorkId}
+            onSelectWork={selectWork}
+            onSelectAction={selectAction}
+          />
+          <ChatPanel messages={chatMessages} />
+        </div>
+        <div className="right-rail">
+          <ActionQueue
             actions={actions}
             selectedActionId={selectedAction?.action_id || ""}
             onRefresh={refreshActions}
             onSelect={selectAction}
             onApprove={approveAction}
             onReject={rejectAction}
+            onExecute={executeAction}
             busyActionId={busyActionId}
           />
-        </div>
-        <div className="right-column">
-          <WorkOverviewPanel actions={actions} onSelect={selectAction} />
-          <DetailsPanel action={selectedAction} onExecute={executeAction} busyActionId={busyActionId} />
+          <DetailsPanel action={selectedAction} workItem={selectedWorkItem} onExecute={executeAction} busyActionId={busyActionId} />
           <AuditViewer
             auditRequestId={auditRequestId}
             setAuditRequestId={setAuditRequestId}
             auditRecords={auditRecords}
             auditJson={auditJson}
-            onLoad={loadAudit}
+            onLoad={() => void loadAudit()}
           />
         </div>
       </section>

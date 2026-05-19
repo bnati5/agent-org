@@ -40,6 +40,27 @@ def test_org_request_returns_request_id_and_final_response(tmp_path):
     }
 
 
+def test_control_room_org_request_strips_privileged_handoffs(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/org/request",
+        headers={"X-Agent-Org-Surface": "control_room"},
+        json={
+            "message": "Run the Control Room path.",
+            "department": "phase0",
+            "requester": "user",
+            "source": "control_room",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["request_id"]
+    assert body["handoffs"] == []
+
+
 def test_hermes_org_request_runs_supervisor(tmp_path):
     app = create_app(Settings(audit_dir=tmp_path))
     client = TestClient(app)
