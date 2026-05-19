@@ -153,6 +153,26 @@ type Stage = {
   detail: string;
 };
 
+type MissionStarter = {
+  id: string;
+  label: string;
+  kicker: string;
+  prompt: string;
+  outcome: string;
+  route: string[];
+};
+
+type AgentInfo = {
+  icon: React.ReactNode;
+  name: string;
+  label: string;
+  nodeClass: string;
+  detail: string;
+  current: string;
+  next: string;
+  state: "unknown" | "ok" | "error";
+};
+
 const emptySystem: SystemState = {
   health: "unknown",
   models: "unknown",
@@ -161,12 +181,55 @@ const emptySystem: SystemState = {
   modelIds: [],
 };
 
-const promptChips = [
-  "Run a simple smoke test and tell me what happened.",
-  "What needs my approval right now?",
-  "Summarize what the bot is working on.",
-  "Create a safe local browser read test action.",
-  "Check system readiness and explain any problem.",
+const missionStarters: MissionStarter[] = [
+  {
+    id: "health",
+    label: "Check the system",
+    kicker: "Fast readiness scan",
+    prompt: "Check system readiness, explain any problem in plain language, and propose the safest next step.",
+    outcome: "You get a short health readout and a recovery path if something is off.",
+    route: ["Control gate", "Manager", "Planner", "Audit trail"],
+  },
+  {
+    id: "approvals",
+    label: "Review approvals",
+    kicker: "What needs me",
+    prompt: "Review the current approval queue and tell me what needs my attention first.",
+    outcome: "You get the important queued actions in priority order.",
+    route: ["Control gate", "Manager", "Research", "Audit trail"],
+  },
+  {
+    id: "working",
+    label: "What is running",
+    kicker: "Live work summary",
+    prompt: "Summarize what the bot is working on, what finished recently, and what is blocked.",
+    outcome: "You get a readable status report instead of raw logs.",
+    route: ["Control gate", "Manager", "Research", "Planner"],
+  },
+  {
+    id: "local-read",
+    label: "Create safe test",
+    kicker: "Approval flow demo",
+    prompt: "Create a safe local browser read test action so I can approve it from the queue.",
+    outcome: "A harmless local action appears in the approval queue.",
+    route: ["Control gate", "Manager", "Planner", "Audit trail"],
+  },
+  {
+    id: "audit",
+    label: "Explain evidence",
+    kicker: "Audit trail help",
+    prompt: "Explain how I should inspect the latest request audit trail and what evidence matters.",
+    outcome: "You get a plain-language guide for checking what happened.",
+    route: ["Control gate", "Manager", "Research", "Audit trail"],
+  },
+];
+
+const missionModifiers = [
+  "Local only",
+  "Draft first",
+  "Show evidence",
+  "Keep it short",
+  "Explain like I am new",
 ];
 
 const actionPresets: Array<ActionFormState & { label: string; hint: string }> = [
@@ -543,9 +606,27 @@ function CommandCenter({
   busy: boolean;
 }) {
   const [message, setMessage] = useState("Run a simple smoke test and tell me what happened.");
+  const [selectedMissionId, setSelectedMissionId] = useState(missionStarters[0].id);
+  const [selectedModifiers, setSelectedModifiers] = useState<string[]>(["Local only", "Show evidence"]);
+  const selectedMission = missionStarters.find((mission) => mission.id === selectedMissionId) || missionStarters[0];
+
+  function selectMission(mission: MissionStarter) {
+    setSelectedMissionId(mission.id);
+    setMessage(mission.prompt);
+  }
+
+  function toggleModifier(modifier: string) {
+    setSelectedModifiers((current) => (current.includes(modifier) ? current.filter((item) => item !== modifier) : [...current, modifier]));
+  }
+
+  function composedPrompt(value = message) {
+    const base = value.trim();
+    const modifiers = selectedModifiers.length > 0 ? ` Operator preferences: ${selectedModifiers.join(", ")}.` : "";
+    return `${base}${modifiers}`;
+  }
 
   function submit(value = message) {
-    const next = value.trim();
+    const next = composedPrompt(value);
     if (!next || busy) {
       return;
     }
@@ -558,7 +639,22 @@ function CommandCenter({
       <CommandVisual busy={busy} />
       <div className="command-copy">
         <span className="eyebrow">Command</span>
-        <h2>Write one prompt. The manager handles the routing.</h2>
+        <h2>Pick a mission, adjust the chips, then start.</h2>
+      </div>
+      <div className="mission-starter-grid" aria-label="Mission starters">
+        {missionStarters.map((mission) => (
+          <motion.button
+            className={`mission-card ${selectedMissionId === mission.id ? "selected" : ""}`}
+            type="button"
+            key={mission.id}
+            onClick={() => selectMission(mission)}
+            whileHover={{ y: -3 }}
+            whileTap={{ scale: 0.985 }}
+          >
+            <span>{mission.kicker}</span>
+            <strong>{mission.label}</strong>
+          </motion.button>
+        ))}
       </div>
       <div className="prompt-box">
         <textarea
@@ -577,13 +673,32 @@ function CommandCenter({
           {busy ? "Working" : "Send"}
         </button>
       </div>
-      <div className="prompt-chip-row">
-        {promptChips.map((chip) => (
-          <button className="prompt-chip" type="button" key={chip} onClick={() => submit(chip)} disabled={busy}>
+      <div className="modifier-row" aria-label="Mission modifiers">
+        {missionModifiers.map((modifier) => (
+          <button
+            className={`modifier-chip ${selectedModifiers.includes(modifier) ? "selected" : ""}`}
+            type="button"
+            key={modifier}
+            onClick={() => toggleModifier(modifier)}
+            disabled={busy}
+          >
             <Sparkles size={14} />
-            {chip}
+            {modifier}
           </button>
         ))}
+      </div>
+      <div className="preflight-card">
+        <div>
+          <span className="eyebrow">Preflight</span>
+          <strong>{selectedMission.outcome}</strong>
+          <p>
+            Route: {selectedMission.route.join(" to ")}. Anything risky still lands in the approval queue before execution.
+          </p>
+        </div>
+        <button className="button" type="button" onClick={() => submit()} disabled={busy || !message.trim()}>
+          <Play size={16} />
+          Start mission
+        </button>
       </div>
     </MotionPanel>
   );
@@ -875,6 +990,11 @@ function ActionQueue({
               </button>
               <p>{action.description}</p>
               <span className="target-line">{action.target}</span>
+              <div className="queue-meta">
+                <span className={`status-pill ${action.risk}`}>risk {action.risk}</span>
+                <span>{action.decision.required_approval_level || "standard approval"}</span>
+              </div>
+              <div className="reason-box compact">{action.decision.reason}</div>
               <div className="queue-buttons">
                 {action.status === "proposed" && (
                   <>
@@ -1030,6 +1150,9 @@ function AuditViewer({
   auditJson: string;
   onLoad: () => void;
 }) {
+  const [selectedAuditIndex, setSelectedAuditIndex] = useState(0);
+  const selectedAudit = auditRecords[selectedAuditIndex] || auditRecords[0] || null;
+
   return (
     <MotionPanel className="panel audit-panel" delay={0.18}>
       <div className="panel-header">
@@ -1049,7 +1172,17 @@ function AuditViewer({
         <div className="timeline">
           <AnimatePresence initial={false}>
           {auditRecords.map((record, index) => (
-            <motion.div className="timeline-row" key={`${record.timestamp}-${index}`} variants={itemMotion} initial="hidden" animate="visible" exit="exit" layout>
+            <motion.button
+              className={`timeline-row ${selectedAuditIndex === index ? "selected" : ""}`}
+              type="button"
+              key={`${record.timestamp}-${index}`}
+              onClick={() => setSelectedAuditIndex(index)}
+              variants={itemMotion}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              layout
+            >
               <Dot state={record.allowed ? "ok" : "error"} />
               <div>
                 <strong>{record.event_type}</strong>
@@ -1058,9 +1191,22 @@ function AuditViewer({
                 </span>
                 <p>{record.reason}</p>
               </div>
-            </motion.div>
+            </motion.button>
           ))}
           </AnimatePresence>
+        </div>
+      )}
+      {selectedAudit && (
+        <div className="evidence-card">
+          <span className="eyebrow">Evidence</span>
+          <strong>{selectedAudit.event_type}</strong>
+          <p>{selectedAudit.message_summary || selectedAudit.reason}</p>
+          <div className="evidence-grid">
+            <span>from {selectedAudit.from_agent}</span>
+            <span>to {selectedAudit.to_agent}</span>
+            <span>{selectedAudit.allowed ? "allowed" : "blocked"}</span>
+            <span>{formatTime(selectedAudit.timestamp)}</span>
+          </div>
         </div>
       )}
       <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
@@ -1068,10 +1214,20 @@ function AuditViewer({
   );
 }
 
-function AgentFlowVisual({ active }: { active: boolean }) {
+function AgentFlowVisual({
+  active,
+  agents,
+  selectedAgentName,
+  onSelectAgent,
+}: {
+  active: boolean;
+  agents: AgentInfo[];
+  selectedAgentName: string;
+  onSelectAgent: (agentName: string) => void;
+}) {
   return (
-    <div className={`agent-flow-visual ${active ? "active" : ""}`} aria-hidden="true">
-      <svg viewBox="0 0 420 190" role="img">
+    <div className={`agent-flow-visual ${active ? "active" : ""}`}>
+      <svg viewBox="0 0 420 190" role="img" aria-label="Agent routing map">
         <defs>
           <linearGradient id="agentRouteGradient" x1="0" x2="1" y1="0" y2="0">
             <stop offset="0%" stopColor="#2563eb" />
@@ -1084,62 +1240,76 @@ function AgentFlowVisual({ active }: { active: boolean }) {
         <path className="flow-path energy" d="M48 96 C112 28 174 28 214 92 C246 144 306 154 374 88" />
         <path className="flow-path energy secondary" d="M48 96 C116 160 184 160 214 98 C246 42 310 42 374 88" />
       </svg>
-      <div className="flow-node input">
-        <Send size={16} />
-        <span>Prompt</span>
-      </div>
-      <div className="flow-node manager">
-        <Bot size={16} />
-        <span>Manager</span>
-      </div>
-      <div className="flow-node research">
-        <Search size={16} />
-        <span>Research</span>
-      </div>
-      <div className="flow-node planning">
-        <ClipboardList size={16} />
-        <span>Planning</span>
-      </div>
-      <div className="flow-node audit">
-        <ShieldCheck size={16} />
-        <span>Audit</span>
-      </div>
+      {agents.map((agent) => (
+        <button
+          className={`flow-node ${agent.nodeClass} ${selectedAgentName === agent.name ? "selected" : ""}`}
+          type="button"
+          key={agent.name}
+          onClick={() => onSelectAgent(agent.name)}
+        >
+          {agent.icon}
+          <span>{agent.label}</span>
+        </button>
+      ))}
     </div>
   );
 }
 
 function AgentMapPanel({ system }: { system: SystemState }) {
-  const agents: Array<{
-    icon: React.ReactNode;
-    name: string;
-    detail: string;
-    state: "unknown" | "ok" | "error";
-  }> = [
+  const [selectedAgentName, setSelectedAgentName] = useState("executive_manager");
+  const agents: AgentInfo[] = [
     {
       icon: <ShieldCheck size={16} />,
       name: "org-control",
+      label: "Gate",
+      nodeClass: "input",
       detail: "Policy, audit, and execution gate.",
+      current: system.health === "ok" ? "Accepting local requests through the trusted proxy." : "Needs a health check before you rely on it.",
+      next: "Keeps every interface behind policy and audit.",
       state: system.health === "ok" ? "ok" : system.health,
     },
     {
       icon: <Bot size={16} />,
       name: "executive_manager",
+      label: "Manager",
+      nodeClass: "manager",
       detail: "Routes prompts to workers.",
+      current: "Reads your mission and picks the next worker.",
+      next: "Returns a final answer after worker summaries arrive.",
       state: "ok" as const,
     },
     {
       icon: <Search size={16} />,
       name: "research_worker",
+      label: "Research",
+      nodeClass: "research",
       detail: "Checks facts and constraints.",
+      current: "Looks for relevant constraints and context.",
+      next: "Hands findings back to the manager.",
       state: "ok" as const,
     },
     {
       icon: <ClipboardList size={16} />,
       name: "planning_worker",
+      label: "Planning",
+      nodeClass: "planning",
       detail: "Turns output into steps.",
+      current: "Turns the request into ordered next steps.",
+      next: "Flags anything that belongs in the approval queue.",
+      state: "ok" as const,
+    },
+    {
+      icon: <FileText size={16} />,
+      name: "audit_log",
+      label: "Audit",
+      nodeClass: "audit",
+      detail: "Records evidence for every request.",
+      current: "Keeps request events readable from the timeline.",
+      next: "Lets you verify what happened after a mission.",
       state: "ok" as const,
     },
   ];
+  const selectedAgent = agents.find((agent) => agent.name === selectedAgentName) || agents[0];
 
   return (
     <MotionPanel className="panel agent-map" delay={0.08}>
@@ -1150,17 +1320,36 @@ function AgentMapPanel({ system }: { system: SystemState }) {
         </div>
         <Bot size={19} />
       </div>
-      <AgentFlowVisual active={system.health === "ok"} />
+      <AgentFlowVisual
+        active={system.health === "ok"}
+        agents={agents}
+        selectedAgentName={selectedAgentName}
+        onSelectAgent={setSelectedAgentName}
+      />
+      <div className="agent-spotlight">
+        <span className={`status-pill ${selectedAgent.state}`}>{selectedAgent.label}</span>
+        <strong>{selectedAgent.current}</strong>
+        <p>{selectedAgent.next}</p>
+      </div>
       <div className="agent-list">
         {agents.map((agent, index) => (
-          <motion.div className="agent-row" key={agent.name} variants={itemMotion} initial="hidden" animate="visible" transition={{ delay: 0.08 + index * 0.04 }}>
+          <motion.button
+            className={`agent-row ${selectedAgentName === agent.name ? "selected" : ""}`}
+            type="button"
+            key={agent.name}
+            onClick={() => setSelectedAgentName(agent.name)}
+            variants={itemMotion}
+            initial="hidden"
+            animate="visible"
+            transition={{ delay: 0.08 + index * 0.04 }}
+          >
             <span className="agent-icon">{agent.icon}</span>
             <div>
               <strong>{agent.name}</strong>
               <p>{agent.detail}</p>
             </div>
             <Dot state={agent.state} />
-          </motion.div>
+          </motion.button>
         ))}
       </div>
     </MotionPanel>
