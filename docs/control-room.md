@@ -99,6 +99,7 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 - Show current action work, recent items, policy reason, execution eligibility, and result details.
 - Load the audit trail for any request id.
 - Show repair commands when status checks fail.
+- Animate the local operator surface with bundled frontend code only. No external fonts, CDNs, analytics, telemetry, or public asset URLs are used.
 
 Tool execution still runs through `org-control`. The Control Room does not run shell commands, touch the database directly, or bypass the policy layer.
 
