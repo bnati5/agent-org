@@ -69,6 +69,7 @@ Invoke-Step "Control Room API proxy" {
 
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/v1/models" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/not-allowlisted" -ExpectedStatus 404
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/org/agent-message" -ExpectedStatus 404
 }
 
 Invoke-Step "Control Room org request path" {
@@ -82,6 +83,9 @@ Invoke-Step "Control Room org request path" {
     $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/org/request" -ContentType "application/json" -Body $requestBody -TimeoutSec 20
     if (-not $response.request_id -or $response.manager -ne "executive_manager") {
         Fail "Control Room org request did not return the executive manager"
+    }
+    if ($response.PSObject.Properties.Name -contains "handoffs" -and @($response.handoffs).Count -gt 0) {
+        Fail "Control Room org request exposed privileged handoffs"
     }
     $workerNames = @($response.workers | ForEach-Object { $_.agent })
     foreach ($expectedWorker in @("research_worker", "planning_worker")) {
