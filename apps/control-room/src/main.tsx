@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
@@ -203,6 +204,17 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
   },
 ];
 
+const panelMotion = {
+  hidden: { opacity: 0, y: 18, scale: 0.985 },
+  visible: { opacity: 1, y: 0, scale: 1 },
+};
+
+const itemMotion = {
+  hidden: { opacity: 0, y: 10, scale: 0.98 },
+  visible: { opacity: 1, y: 0, scale: 1 },
+  exit: { opacity: 0, y: -8, scale: 0.98 },
+};
+
 function resolveApiBase(rawValue: string | undefined) {
   const value = (rawValue || DEFAULT_API_BASE).trim() || DEFAULT_API_BASE;
   if (value.startsWith("/")) {
@@ -313,6 +325,53 @@ function Dot({ state }: { state: "unknown" | "ok" | "error" }) {
   return <span className={`dot ${state}`} aria-label={state} />;
 }
 
+function MotionPanel({
+  className,
+  children,
+  delay = 0,
+}: {
+  className: string;
+  children: React.ReactNode;
+  delay?: number;
+}) {
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.section
+      className={className}
+      variants={panelMotion}
+      initial={reduceMotion ? false : "hidden"}
+      animate="visible"
+      transition={{ duration: 0.42, delay, ease: [0.22, 1, 0.36, 1] }}
+    >
+      {children}
+    </motion.section>
+  );
+}
+
+function TelemetryBars({ active = false }: { active?: boolean }) {
+  const bars = Array.from({ length: 12 }, (_, index) => index);
+  return (
+    <div className={`telemetry-bars ${active ? "active" : ""}`} aria-hidden="true">
+      {bars.map((index) => (
+        <span key={index} />
+      ))}
+    </div>
+  );
+}
+
+function CommandVisual({ busy }: { busy: boolean }) {
+  return (
+    <div className={`command-visual ${busy ? "busy" : ""}`} aria-hidden="true">
+      <div className="circuit-grid" />
+      <div className="scan-line" />
+      <div className="route route-a" />
+      <div className="route route-b" />
+      <div className="route route-c" />
+      <TelemetryBars active={busy} />
+    </div>
+  );
+}
+
 function StageDot({ state }: { state: StageState }) {
   if (state === "complete") {
     return <CheckCircle2 size={16} />;
@@ -417,49 +476,61 @@ function SystemStrip({
   activeWorkCount: number;
 }) {
   const systemOk = system.health === "ok" && system.models === "ok";
+  const reduceMotion = useReducedMotion();
+  const tiles = [
+    {
+      className: "system-tile main",
+      ringClass: systemOk ? "ok" : "warn",
+      icon: <Activity size={20} />,
+      label: "System",
+      value: systemOk ? "Ready" : "Needs attention",
+      detail: system.healthText,
+    },
+    {
+      className: "system-tile",
+      ringClass: "blue",
+      icon: <Cpu size={18} />,
+      label: "Models",
+      value: `${system.modelIds.length || 0}`,
+      detail: system.modelsText,
+    },
+    {
+      className: "system-tile",
+      ringClass: "amber",
+      icon: <ListChecks size={18} />,
+      label: "Needs you",
+      value: `${actionCounts.proposed}`,
+      detail: `${actionCounts.approved} ready to run`,
+    },
+    {
+      className: "system-tile",
+      ringClass: "violet",
+      icon: <Radio size={18} />,
+      label: "Now",
+      value: `${activeWorkCount}`,
+      detail: `active request${activeWorkCount === 1 ? "" : "s"}`,
+    },
+  ];
 
   return (
     <section className="system-strip" aria-label="System overview">
-      <div className="system-tile main">
-        <span className={`system-ring ${systemOk ? "ok" : "warn"}`}>
-          <Activity size={20} />
-        </span>
-        <div>
-          <span className="eyebrow">System</span>
-          <strong>{systemOk ? "Ready" : "Needs attention"}</strong>
-          <p>{system.healthText}</p>
-        </div>
-      </div>
-      <div className="system-tile">
-        <span className="system-ring blue">
-          <Cpu size={18} />
-        </span>
-        <div>
-          <span className="eyebrow">Models</span>
-          <strong>{system.modelIds.length || 0}</strong>
-          <p>{system.modelsText}</p>
-        </div>
-      </div>
-      <div className="system-tile">
-        <span className="system-ring amber">
-          <ListChecks size={18} />
-        </span>
-        <div>
-          <span className="eyebrow">Needs you</span>
-          <strong>{actionCounts.proposed}</strong>
-          <p>{actionCounts.approved} ready to run</p>
-        </div>
-      </div>
-      <div className="system-tile">
-        <span className="system-ring violet">
-          <Radio size={18} />
-        </span>
-        <div>
-          <span className="eyebrow">Now</span>
-          <strong>{activeWorkCount}</strong>
-          <p>active request{activeWorkCount === 1 ? "" : "s"}</p>
-        </div>
-      </div>
+      {tiles.map((tile, index) => (
+        <motion.div
+          className={tile.className}
+          key={tile.label}
+          variants={itemMotion}
+          initial={reduceMotion ? false : "hidden"}
+          animate="visible"
+          transition={{ duration: 0.38, delay: index * 0.04, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <span className={`system-ring ${tile.ringClass}`}>{tile.icon}</span>
+          <div>
+            <span className="eyebrow">{tile.label}</span>
+            <strong>{tile.value}</strong>
+            <p>{tile.detail}</p>
+          </div>
+        </motion.div>
+      ))}
     </section>
   );
 }
@@ -483,7 +554,8 @@ function CommandCenter({
   }
 
   return (
-    <section className="command-center">
+    <MotionPanel className="command-center" delay={0.04}>
+      <CommandVisual busy={busy} />
       <div className="command-copy">
         <span className="eyebrow">Command</span>
         <h2>Write one prompt. The manager handles the routing.</h2>
@@ -513,7 +585,7 @@ function CommandCenter({
           </button>
         ))}
       </div>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -537,7 +609,7 @@ function WorkstreamPanel({
   const items = workItems.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
   return (
-    <section className="panel workstream-panel">
+    <MotionPanel className="panel workstream-panel" delay={0.08}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Live work</span>
@@ -552,12 +624,18 @@ function WorkstreamPanel({
         </div>
       ) : (
         <div className="work-list">
-          {items.map((item) => (
-            <button
+          <AnimatePresence initial={false}>
+            {items.map((item) => (
+            <motion.button
               className={`work-card ${item.status} ${selectedWorkId === item.id ? "selected" : ""}`}
               type="button"
               key={item.id}
               onClick={() => onSelectWork(item)}
+              variants={itemMotion}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              layout
             >
               <div className="work-card-head">
                 <span className={`status-pill ${item.status}`}>{item.status}</span>
@@ -566,8 +644,9 @@ function WorkstreamPanel({
               <strong>{item.prompt}</strong>
               <StageTrack stages={deriveRequestStages(item)} />
               {item.request_id && <span className="mono-link">request {shortId(item.request_id)}</span>}
-            </button>
+            </motion.button>
           ))}
+          </AnimatePresence>
         </div>
       )}
 
@@ -578,26 +657,34 @@ function WorkstreamPanel({
             <span>Recent action items</span>
           </div>
           {recentActions.map((action) => (
-            <button className="mini-action" type="button" key={action.action_id} onClick={() => onSelectAction(action)}>
+            <motion.button className="mini-action" type="button" key={action.action_id} onClick={() => onSelectAction(action)} whileHover={{ x: 4 }}>
               <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
               <strong>{actionVerb(action.action_type)}</strong>
               <span>{shortId(action.action_id)}</span>
-            </button>
+            </motion.button>
           ))}
         </div>
       )}
-    </section>
+    </MotionPanel>
   );
 }
 
 function StageTrack({ stages }: { stages: Stage[] }) {
+  const reduceMotion = useReducedMotion();
   return (
     <div className="stage-track">
       {stages.map((stage) => (
-        <div className={`stage-dot ${stage.state}`} key={stage.key} title={`${stage.label}: ${stage.detail}`}>
+        <motion.div
+          className={`stage-dot ${stage.state}`}
+          key={stage.key}
+          title={`${stage.label}: ${stage.detail}`}
+          layout
+          whileHover={reduceMotion ? undefined : { y: -2 }}
+          transition={{ duration: 0.24 }}
+        >
           <StageDot state={stage.state} />
           <span>{stage.label}</span>
-        </div>
+        </motion.div>
       ))}
     </div>
   );
@@ -605,7 +692,7 @@ function StageTrack({ stages }: { stages: Stage[] }) {
 
 function ChatPanel({ messages }: { messages: ChatMessage[] }) {
   return (
-    <section className="panel chat-panel">
+    <MotionPanel className="panel chat-panel" delay={0.12}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Conversation</span>
@@ -614,8 +701,9 @@ function ChatPanel({ messages }: { messages: ChatMessage[] }) {
         <MessageSquareText size={19} />
       </div>
       <div className="chat-thread" aria-live="polite">
+        <AnimatePresence initial={false}>
         {messages.map((item) => (
-          <article className={`chat-message ${item.role}`} key={item.id}>
+          <motion.article className={`chat-message ${item.role}`} key={item.id} variants={itemMotion} initial="hidden" animate="visible" exit="exit">
             <div className="chat-bubble">
               <p>{item.content}</p>
               {item.request_id && <span className="chat-request">request {shortId(item.request_id)}</span>}
@@ -630,10 +718,11 @@ function ChatPanel({ messages }: { messages: ChatMessage[] }) {
                 ))}
               </div>
             )}
-          </article>
+          </motion.article>
         ))}
+        </AnimatePresence>
       </div>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -647,7 +736,7 @@ function ActionComposer({
   const [form, setForm] = useState<ActionFormState>(actionPresets[0]);
 
   return (
-    <section className="panel action-composer">
+    <MotionPanel className="panel action-composer" delay={0.16}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Create</span>
@@ -658,10 +747,10 @@ function ActionComposer({
 
       <div className="preset-grid">
         {actionPresets.map((preset) => (
-          <button className="preset-card" type="button" key={preset.label} onClick={() => setForm(preset)}>
+          <motion.button className="preset-card" type="button" key={preset.label} onClick={() => setForm(preset)} whileHover={{ y: -2 }}>
             <strong>{preset.label}</strong>
             <span>{preset.hint}</span>
-          </button>
+          </motion.button>
         ))}
       </div>
 
@@ -701,7 +790,7 @@ function ActionComposer({
         <Plus size={16} />
         Add to queue
       </button>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -739,7 +828,7 @@ function ActionQueue({
   const counts = useMemo(() => countActions(actions), [actions]);
 
   return (
-    <section className="panel action-queue">
+    <MotionPanel className="panel action-queue" delay={0.1}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Approvals</span>
@@ -766,8 +855,17 @@ function ActionQueue({
         <div className="empty-state compact">No matching actions right now.</div>
       ) : (
         <div className="queue-list">
+          <AnimatePresence initial={false}>
           {filtered.map((action) => (
-            <article className={`queue-card ${selectedActionId === action.action_id ? "selected" : ""}`} key={action.action_id}>
+            <motion.article
+              className={`queue-card ${selectedActionId === action.action_id ? "selected" : ""}`}
+              key={action.action_id}
+              variants={itemMotion}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              layout
+            >
               <button className="queue-main" type="button" onClick={() => onSelect(action)}>
                 <div>
                   <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
@@ -801,11 +899,12 @@ function ActionQueue({
                   Details
                 </button>
               </div>
-            </article>
+            </motion.article>
           ))}
+          </AnimatePresence>
         </div>
       )}
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -823,7 +922,7 @@ function DetailsPanel({
   if (action) {
     const stages = deriveActionStages(action);
     return (
-      <section className="panel details-panel">
+      <MotionPanel className="panel details-panel" delay={0.14}>
         <div className="panel-header">
           <div>
             <span className="eyebrow">Selected</span>
@@ -864,13 +963,13 @@ function DetailsPanel({
           </div>
         )}
         <pre>{JSON.stringify(safeActionDetails(action), null, 2)}</pre>
-      </section>
+      </MotionPanel>
     );
   }
 
   if (workItem) {
     return (
-      <section className="panel details-panel">
+      <MotionPanel className="panel details-panel" delay={0.14}>
         <div className="panel-header">
           <div>
             <span className="eyebrow">Selected</span>
@@ -900,12 +999,12 @@ function DetailsPanel({
             ))}
           </div>
         )}
-      </section>
+      </MotionPanel>
     );
   }
 
   return (
-    <section className="panel details-panel">
+    <MotionPanel className="panel details-panel" delay={0.14}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Selected</span>
@@ -914,7 +1013,7 @@ function DetailsPanel({
         <Eye size={19} />
       </div>
       <div className="empty-state compact">Click a request or action to see stages, audit context, policy reason, and execution output.</div>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -932,7 +1031,7 @@ function AuditViewer({
   onLoad: () => void;
 }) {
   return (
-    <section className="panel audit-panel">
+    <MotionPanel className="panel audit-panel" delay={0.18}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Audit</span>
@@ -948,8 +1047,9 @@ function AuditViewer({
       </div>
       {auditRecords.length > 0 && (
         <div className="timeline">
+          <AnimatePresence initial={false}>
           {auditRecords.map((record, index) => (
-            <div className="timeline-row" key={`${record.timestamp}-${index}`}>
+            <motion.div className="timeline-row" key={`${record.timestamp}-${index}`} variants={itemMotion} initial="hidden" animate="visible" exit="exit" layout>
               <Dot state={record.allowed ? "ok" : "error"} />
               <div>
                 <strong>{record.event_type}</strong>
@@ -958,12 +1058,53 @@ function AuditViewer({
                 </span>
                 <p>{record.reason}</p>
               </div>
-            </div>
+            </motion.div>
           ))}
+          </AnimatePresence>
         </div>
       )}
       <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
-    </section>
+    </MotionPanel>
+  );
+}
+
+function AgentFlowVisual({ active }: { active: boolean }) {
+  return (
+    <div className={`agent-flow-visual ${active ? "active" : ""}`} aria-hidden="true">
+      <svg viewBox="0 0 420 190" role="img">
+        <defs>
+          <linearGradient id="agentRouteGradient" x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0%" stopColor="#2563eb" />
+            <stop offset="52%" stopColor="#0f766e" />
+            <stop offset="100%" stopColor="#6d28d9" />
+          </linearGradient>
+        </defs>
+        <path className="flow-path base" d="M48 96 C112 28 174 28 214 92 C246 144 306 154 374 88" />
+        <path className="flow-path base secondary" d="M48 96 C116 160 184 160 214 98 C246 42 310 42 374 88" />
+        <path className="flow-path energy" d="M48 96 C112 28 174 28 214 92 C246 144 306 154 374 88" />
+        <path className="flow-path energy secondary" d="M48 96 C116 160 184 160 214 98 C246 42 310 42 374 88" />
+      </svg>
+      <div className="flow-node input">
+        <Send size={16} />
+        <span>Prompt</span>
+      </div>
+      <div className="flow-node manager">
+        <Bot size={16} />
+        <span>Manager</span>
+      </div>
+      <div className="flow-node research">
+        <Search size={16} />
+        <span>Research</span>
+      </div>
+      <div className="flow-node planning">
+        <ClipboardList size={16} />
+        <span>Planning</span>
+      </div>
+      <div className="flow-node audit">
+        <ShieldCheck size={16} />
+        <span>Audit</span>
+      </div>
+    </div>
   );
 }
 
@@ -1001,7 +1142,7 @@ function AgentMapPanel({ system }: { system: SystemState }) {
   ];
 
   return (
-    <section className="panel agent-map">
+    <MotionPanel className="panel agent-map" delay={0.08}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Agents</span>
@@ -1009,19 +1150,20 @@ function AgentMapPanel({ system }: { system: SystemState }) {
         </div>
         <Bot size={19} />
       </div>
+      <AgentFlowVisual active={system.health === "ok"} />
       <div className="agent-list">
-        {agents.map((agent) => (
-          <div className="agent-row" key={agent.name}>
+        {agents.map((agent, index) => (
+          <motion.div className="agent-row" key={agent.name} variants={itemMotion} initial="hidden" animate="visible" transition={{ delay: 0.08 + index * 0.04 }}>
             <span className="agent-icon">{agent.icon}</span>
             <div>
               <strong>{agent.name}</strong>
               <p>{agent.detail}</p>
             </div>
             <Dot state={agent.state} />
-          </div>
+          </motion.div>
         ))}
       </div>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -1033,7 +1175,7 @@ function RepairPanel({
   onAsk: (message: string) => void;
 }) {
   return (
-    <section className={`panel repair-panel ${hasError ? "attention" : ""}`}>
+    <MotionPanel className={`panel repair-panel ${hasError ? "attention" : ""}`} delay={0.12}>
       <div className="panel-header">
         <div>
           <span className="eyebrow">Recovery</span>
@@ -1054,7 +1196,7 @@ function RepairPanel({
         <code>docker compose ps</code>
         <code>docker compose up -d --build</code>
       </div>
-    </section>
+    </MotionPanel>
   );
 }
 
@@ -1371,7 +1513,11 @@ function App() {
 
   return (
     <main className="app-shell">
-      <header className="topbar">
+      <div className="ambient-layer" aria-hidden="true">
+        <div className="ambient-grid" />
+        <div className="ambient-sweep" />
+      </div>
+      <motion.header className="topbar" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.36 }}>
         <div>
           <span className="eyebrow">Local operator console</span>
           <h1>Agent Org Control Room</h1>
@@ -1387,7 +1533,7 @@ function App() {
             Refresh all
           </button>
         </div>
-      </header>
+      </motion.header>
 
       {notice && (
         <div className="notice">
