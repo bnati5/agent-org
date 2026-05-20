@@ -1293,7 +1293,7 @@ function AgentFlowVisual({
   );
 }
 
-function AgentMapPanel({ system }: { system: SystemState }) {
+function AgentMapPanel({ system, motionActive = false }: { system: SystemState; motionActive?: boolean }) {
   const [selectedAgentName, setSelectedAgentName] = useState("executive_manager");
   const agents: AgentInfo[] = [
     {
@@ -1359,7 +1359,7 @@ function AgentMapPanel({ system }: { system: SystemState }) {
         <Bot size={19} />
       </div>
       <AgentFlowVisual
-        active={system.health === "ok"}
+        active={system.health === "ok" && motionActive}
         agents={agents}
         selectedAgentName={selectedAgentName}
         onSelectAgent={setSelectedAgentName}
@@ -1727,6 +1727,7 @@ function ToolsDrawer({
   selectedWorkItem,
   busyActionId,
   busyCreate,
+  motionActive,
   auditRequestId,
   auditRecords,
   auditJson,
@@ -1749,6 +1750,7 @@ function ToolsDrawer({
   selectedWorkItem: WorkItem | null;
   busyActionId: string;
   busyCreate: boolean;
+  motionActive: boolean;
   auditRequestId: string;
   auditRecords: AuditRecord[];
   auditJson: string;
@@ -1798,7 +1800,7 @@ function ToolsDrawer({
             auditJson={auditJson}
             onLoad={onLoadAudit}
           />
-          <AgentMapPanel system={system} />
+          <AgentMapPanel system={system} motionActive={motionActive} />
           <RepairPanel hasError={hasSystemError} onAsk={onAsk} />
           <ActionComposer onSubmit={onProposeAction} busy={busyCreate} />
         </div>
@@ -1851,6 +1853,9 @@ function App() {
   const activeWorkCount = workItems.filter((item) => item.status === "running").length;
   const hasSystemError = system.health === "error" || system.models === "error";
   const systemReady = system.health === "ok" && system.models === "ok";
+  const hasPendingApproval = actionCounts.proposed > 0;
+  const motionActive = busyRequest || busyStatus || busyCreate || Boolean(busyActionId) || activeWorkCount > 0;
+  const attentionActive = hasPendingApproval || hasSystemError;
 
   function handleApiError(error: unknown) {
     const apiError = error as ApiError;
@@ -2124,10 +2129,10 @@ function App() {
   }, []);
 
   return (
-    <main className="app-shell simple-shell">
+    <main className={`app-shell simple-shell ${motionActive ? "is-working" : ""} ${attentionActive ? "needs-attention" : ""} ${toolsOpen ? "tools-open" : ""}`}>
       <div className="ambient-layer" aria-hidden="true">
         <div className="ambient-grid" />
-        <div className="ambient-sweep" />
+        {(motionActive || attentionActive) && <div className="ambient-sweep" />}
       </div>
       <motion.header className="topbar simple-topbar" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.36 }}>
         <div>
@@ -2140,7 +2145,7 @@ function App() {
             <ShieldCheck size={15} />
             {systemReady ? "Ready" : "Checking"}
           </span>
-          {actionCounts.proposed > 0 && <span className="mode-pill attention">{actionCounts.proposed} needs you</span>}
+          {hasPendingApproval && <span className="mode-pill attention">{actionCounts.proposed} needs you</span>}
           <button className="button" type="button" onClick={() => void refreshAll()} disabled={busyStatus}>
             <RefreshCcw size={16} />
             Refresh
@@ -2201,6 +2206,7 @@ function App() {
         selectedWorkItem={selectedWorkItem}
         busyActionId={busyActionId}
         busyCreate={busyCreate}
+        motionActive={motionActive || attentionActive}
         auditRequestId={auditRequestId}
         auditRecords={auditRecords}
         auditJson={auditJson}

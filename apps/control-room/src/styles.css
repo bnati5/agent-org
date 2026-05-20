@@ -87,7 +87,14 @@ button:disabled {
   inset: -20% -10%;
   background: linear-gradient(115deg, transparent 18%, rgba(56, 189, 248, 0.16) 48%, transparent 72%);
   transform: translateX(-34%);
+}
+
+.simple-shell.is-working .ambient-sweep {
   animation: ambient-sweep 11s linear infinite;
+}
+
+.simple-shell.needs-attention:not(.is-working) .ambient-sweep {
+  animation: ambient-sweep 16s ease-in-out infinite;
 }
 
 .topbar {
@@ -198,6 +205,10 @@ button:disabled {
   inset: 0;
   background: linear-gradient(110deg, transparent, rgba(255, 255, 255, 0.72), transparent);
   transform: translateX(-110%);
+}
+
+.simple-shell.is-working .system-tile::after,
+.system-tile.running::after {
   animation: tile-sheen 7s ease-in-out infinite;
 }
 
@@ -246,6 +257,11 @@ button:disabled {
   border: 1px solid currentColor;
   border-radius: 8px;
   opacity: 0;
+}
+
+.system-ring.warn::after,
+.system-ring.amber::after,
+.system-ring.blue::after {
   animation: ring-pulse 2.8s ease-out infinite;
 }
 
@@ -312,6 +328,9 @@ button:disabled {
   width: 120px;
   background: linear-gradient(90deg, transparent, rgba(37, 99, 235, 0.13), transparent);
   transform: translateX(-140px);
+}
+
+.command-visual.busy .scan-line {
   animation: scan-line 5.4s ease-in-out infinite;
 }
 
@@ -329,6 +348,9 @@ button:disabled {
   top: 26%;
   width: 32%;
   transform: rotate(-5deg);
+}
+
+.command-visual.busy .route-a {
   animation: route-pulse 2.6s ease-in-out infinite;
 }
 
@@ -336,6 +358,9 @@ button:disabled {
   top: 50%;
   width: 42%;
   transform: rotate(0deg);
+}
+
+.command-visual.busy .route-b {
   animation: route-pulse 2.1s ease-in-out infinite 240ms;
 }
 
@@ -343,6 +368,9 @@ button:disabled {
   top: 74%;
   width: 28%;
   transform: rotate(6deg);
+}
+
+.command-visual.busy .route-c {
   animation: route-pulse 2.9s ease-in-out infinite 480ms;
 }
 
@@ -362,7 +390,6 @@ button:disabled {
   width: 8px;
   border-radius: 4px 4px 0 0;
   background: linear-gradient(180deg, rgba(56, 189, 248, 0.78), rgba(37, 99, 235, 0.12));
-  animation: bar-rise 1.9s ease-in-out infinite;
 }
 
 .telemetry-bars span:nth-child(1) { height: 28%; animation-delay: 0ms; }
@@ -379,7 +406,7 @@ button:disabled {
 .telemetry-bars span:nth-child(12) { height: 62%; animation-delay: 1210ms; }
 
 .telemetry-bars.active span {
-  animation-duration: 980ms;
+  animation: bar-rise 980ms ease-in-out infinite;
 }
 
 .command-copy {
@@ -815,6 +842,11 @@ select:focus {
   stroke: url(#agentRouteGradient);
   stroke-dasharray: 18 150;
   stroke-dashoffset: 0;
+  opacity: 0;
+}
+
+.agent-flow-visual.active .flow-path.energy {
+  opacity: 1;
   animation: flow-energy 2.8s linear infinite;
 }
 
@@ -1128,7 +1160,7 @@ select:focus {
 }
 
 .stage-dot.complete::after {
-  animation: stage-sheen 4.8s ease-in-out infinite;
+  transform: translateX(120%);
 }
 
 .stage-dot.active {
@@ -1136,6 +1168,10 @@ select:focus {
   background: #dbeafe;
   color: var(--primary);
   animation: active-stage 1.6s ease-in-out infinite;
+}
+
+.stage-dot.active::after {
+  animation: stage-sheen 2.8s ease-in-out infinite;
 }
 
 .stage-dot.blocked {
