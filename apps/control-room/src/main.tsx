@@ -20,6 +20,7 @@ import {
   RefreshCcw,
   Search,
   Send,
+  Settings,
   ShieldCheck,
   Sparkles,
   Wrench,
@@ -151,6 +152,19 @@ type Stage = {
   label: string;
   state: StageState;
   detail: string;
+};
+
+type OutcomeRecord = {
+  id: string;
+  kind: "request" | "action";
+  title: string;
+  summary: string;
+  status: string;
+  timestamp: string;
+  request_id?: string;
+  detail: string;
+  workItem?: WorkItem;
+  action?: ActionRecord;
 };
 
 type MissionStarter = {
@@ -321,6 +335,30 @@ function formatTime(value: string) {
 
 function statusText(status: ActionStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function summarizeText(value: string, maxLength = 190) {
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLength) {
+    return clean;
+  }
+  return `${clean.slice(0, maxLength - 3)}...`;
+}
+
+function formatActionResult(result: Record<string, unknown> | null) {
+  if (!result) {
+    return "";
+  }
+
+  const title = typeof result.title === "string" ? result.title : "";
+  const text = typeof result.text === "string" ? result.text : "";
+  const url = typeof result.url === "string" ? result.url : "";
+  const parts = [title, text, url].filter(Boolean);
+  if (parts.length > 0) {
+    return parts.join("\n");
+  }
+
+  return JSON.stringify(result, null, 2);
 }
 
 function queueLabel(status: ActionStatus) {
@@ -1389,6 +1427,386 @@ function RepairPanel({
   );
 }
 
+function deriveOutcomes(workItems: WorkItem[], actions: ActionRecord[]): OutcomeRecord[] {
+  const requestOutcomes = workItems
+    .filter((item) => item.status !== "running")
+    .map((item) => ({
+      id: item.id,
+      kind: "request" as const,
+      title: item.prompt,
+      summary: summarizeText(item.final_response || item.error || "No final response yet."),
+      status: item.status,
+      timestamp: item.created_at,
+      request_id: item.request_id,
+      detail: item.final_response || item.error || "This request has not produced a final result.",
+      workItem: item,
+    }));
+
+  const actionOutcomes = actions
+    .filter((action) => action.status === "executed" || action.status === "approved" || action.status === "rejected" || action.status === "blocked")
+    .map((action) => {
+      const resultText = formatActionResult(action.result);
+      const detail = resultText || action.decision.reason;
+      return {
+        id: action.action_id,
+        kind: "action" as const,
+        title: `${actionVerb(action.action_type)} ${shortId(action.action_id)}`,
+        summary: summarizeText(detail),
+        status: action.status,
+        timestamp: action.updated_at,
+        request_id: action.request_id,
+        detail,
+        action,
+      };
+    });
+
+  return [...requestOutcomes, ...actionOutcomes]
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, 16);
+}
+
+function SimpleChatPanel({
+  messages,
+  busy,
+  onSubmit,
+}: {
+  messages: ChatMessage[];
+  busy: boolean;
+  onSubmit: (message: string) => void;
+}) {
+  const [message, setMessage] = useState("");
+  const visibleMessages = messages.slice(-8);
+  const quickPrompts = [
+    "Run a simple smoke test",
+    "What is happening right now?",
+    "Summarize recent outcomes",
+    "What should I pay attention to next?",
+  ];
+
+  function submit() {
+    const next = message.trim();
+    if (!next || busy) {
+      return;
+    }
+    onSubmit(next);
+    setMessage("");
+  }
+
+  return (
+    <MotionPanel className="simple-chat-panel" delay={0.04}>
+      <div className="simple-chat-thread" aria-live="polite">
+        <AnimatePresence initial={false}>
+          {visibleMessages.map((item) => (
+            <motion.article className={`simple-message ${item.role}`} key={item.id} variants={itemMotion} initial="hidden" animate="visible" exit="exit">
+              <div className="simple-bubble">
+                <p>{item.content}</p>
+                {item.request_id && <span>request {shortId(item.request_id)}</span>}
+              </div>
+              {item.workers && (
+                <div className="simple-worker-strip">
+                  {item.workers.map((worker) => (
+                    <span key={`${item.id}-${worker.agent}`}>{worker.agent.replace("_", " ")}</span>
+                  ))}
+                </div>
+              )}
+            </motion.article>
+          ))}
+        </AnimatePresence>
+      </div>
+      <div className="simple-quick-prompts" aria-label="Quick prompts">
+        {quickPrompts.map((prompt) => (
+          <button type="button" key={prompt} onClick={() => onSubmit(prompt)} disabled={busy}>
+            {prompt}
+          </button>
+        ))}
+      </div>
+      <div className="simple-input-card">
+        <textarea
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          placeholder="Ask anything. Example: what should I pay attention to right now?"
+          rows={4}
+          aria-label="Ask Agent Org"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              submit();
+            }
+          }}
+        />
+        <button className="button primary simple-send" type="button" onClick={submit} disabled={busy || !message.trim()}>
+          <Send size={18} />
+          {busy ? "Working" : "Ask"}
+        </button>
+      </div>
+    </MotionPanel>
+  );
+}
+
+function NowPanel({
+  workItems,
+  selectedWorkId,
+  actions,
+  busyActionId,
+  onSelectWork,
+  onSelectAction,
+  onApprove,
+  onReject,
+  onSteer,
+}: {
+  workItems: WorkItem[];
+  selectedWorkId: string;
+  actions: ActionRecord[];
+  busyActionId: string;
+  onSelectWork: (workItem: WorkItem) => void;
+  onSelectAction: (action: ActionRecord) => void;
+  onApprove: (action: ActionRecord) => void;
+  onReject: (action: ActionRecord) => void;
+  onSteer: (message: string) => void;
+}) {
+  const [steerText, setSteerText] = useState("");
+  const running = workItems.filter((item) => item.status === "running");
+  const recent = workItems.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  const selected = recent.find((item) => item.id === selectedWorkId) || running[0] || recent[0] || null;
+  const proposed = actions.filter((action) => action.status === "proposed").slice(0, 3);
+
+  function steer() {
+    const next = steerText.trim();
+    if (!next) {
+      return;
+    }
+    const context = selected?.request_id ? `Follow up on request ${selected.request_id}: ${next}` : next;
+    onSteer(context);
+    setSteerText("");
+  }
+
+  return (
+    <MotionPanel className="simple-now-panel" delay={0.08}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Happening now</span>
+          <h2>{selected ? summarizeText(selected.prompt, 72) : "Nothing is running"}</h2>
+        </div>
+        <span className={`status-pill ${selected?.status || "complete"}`}>{selected?.status || "idle"}</span>
+      </div>
+
+      {selected ? (
+        <>
+          <StageTrack stages={deriveRequestStages(selected)} />
+          <div className="simple-steer">
+            <input
+              value={steerText}
+              onChange={(event) => setSteerText(event.target.value)}
+              placeholder="Steer or ask a follow-up about this work"
+              aria-label="Steer current work"
+            />
+            <button className="button" type="button" onClick={steer} disabled={!steerText.trim()}>
+              Steer
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="empty-state compact">Start with the chat box. I will show the work here as it happens.</div>
+      )}
+
+      {recent.length > 1 && (
+        <div className="simple-work-list">
+          {recent.slice(0, 4).map((item) => (
+            <button className={`simple-work-row ${selected?.id === item.id ? "selected" : ""}`} type="button" key={item.id} onClick={() => onSelectWork(item)}>
+              <span className={`status-pill ${item.status}`}>{item.status}</span>
+              <strong>{summarizeText(item.prompt, 82)}</strong>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {proposed.length > 0 && (
+        <div className="simple-approval-strip">
+          <span className="eyebrow">Needs your approval</span>
+          {proposed.map((action) => (
+            <div className="simple-approval-card" key={action.action_id}>
+              <button type="button" onClick={() => onSelectAction(action)}>
+                <strong>{actionVerb(action.action_type)}</strong>
+                <span>{summarizeText(action.description, 86)}</span>
+              </button>
+              <div>
+                <button className="button small primary" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
+                  Approve
+                </button>
+                <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
+                  Deny
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
+function OutcomesPanel({
+  outcomes,
+  selectedOutcomeId,
+  onSelectOutcome,
+  onAsk,
+}: {
+  outcomes: OutcomeRecord[];
+  selectedOutcomeId: string;
+  onSelectOutcome: (outcome: OutcomeRecord) => void;
+  onAsk: (message: string) => void;
+}) {
+  const [question, setQuestion] = useState("");
+  const selected = outcomes.find((outcome) => outcome.id === selectedOutcomeId) || outcomes[0] || null;
+
+  function askAboutOutcome() {
+    if (!selected || !question.trim()) {
+      return;
+    }
+    onAsk(`Help me understand this outcome. Outcome: ${selected.title}. Summary: ${selected.summary}. My question: ${question.trim()}`);
+    setQuestion("");
+  }
+
+  return (
+    <MotionPanel className="simple-outcomes-panel" delay={0.12}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Outcomes</span>
+          <h2>What finished and what it means</h2>
+        </div>
+        <FileText size={19} />
+      </div>
+
+      {outcomes.length === 0 ? (
+        <div className="empty-state compact">Completed work will show up here as short summaries.</div>
+      ) : (
+        <div className="outcome-layout">
+          <div className="outcome-list">
+            {outcomes.map((outcome) => (
+              <button className={`outcome-row ${selected?.id === outcome.id ? "selected" : ""}`} type="button" key={outcome.id} onClick={() => onSelectOutcome(outcome)}>
+                <span className={`status-pill ${outcome.status}`}>{outcome.kind}</span>
+                <strong>{summarizeText(outcome.title, 76)}</strong>
+                <p>{outcome.summary}</p>
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <div className="outcome-detail">
+              <span className={`status-pill ${selected.status}`}>{selected.status}</span>
+              <h3>{selected.title}</h3>
+              <p>{selected.summary}</p>
+              <details>
+                <summary>Show details</summary>
+                <pre>{selected.detail}</pre>
+              </details>
+              <div className="outcome-question">
+                <input
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  placeholder="Ask about this outcome"
+                  aria-label="Ask about selected outcome"
+                />
+                <button className="button" type="button" onClick={askAboutOutcome} disabled={!question.trim()}>
+                  Ask
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
+function ToolsDrawer({
+  open,
+  onClose,
+  system,
+  hasSystemError,
+  actions,
+  selectedAction,
+  selectedWorkItem,
+  busyActionId,
+  busyCreate,
+  auditRequestId,
+  auditRecords,
+  auditJson,
+  setAuditRequestId,
+  onRefreshActions,
+  onSelectAction,
+  onApprove,
+  onReject,
+  onExecute,
+  onProposeAction,
+  onAsk,
+  onLoadAudit,
+}: {
+  open: boolean;
+  onClose: () => void;
+  system: SystemState;
+  hasSystemError: boolean;
+  actions: ActionRecord[];
+  selectedAction: ActionRecord | null;
+  selectedWorkItem: WorkItem | null;
+  busyActionId: string;
+  busyCreate: boolean;
+  auditRequestId: string;
+  auditRecords: AuditRecord[];
+  auditJson: string;
+  setAuditRequestId: (value: string) => void;
+  onRefreshActions: () => void;
+  onSelectAction: (action: ActionRecord) => void;
+  onApprove: (action: ActionRecord) => void;
+  onReject: (action: ActionRecord) => void;
+  onExecute: (action: ActionRecord) => void;
+  onProposeAction: (form: ActionFormState) => void;
+  onAsk: (message: string) => void;
+  onLoadAudit: () => void;
+}) {
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <div className="tools-overlay" role="dialog" aria-modal="true" aria-label="Tools and details">
+      <button className="tools-scrim" type="button" onClick={onClose} aria-label="Close tools overlay" />
+      <aside className="tools-drawer">
+        <div className="tools-head">
+          <div>
+            <span className="eyebrow">Behind the scenes</span>
+            <h2>Tools and details</h2>
+          </div>
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close tools">
+            <X size={17} />
+          </button>
+        </div>
+        <div className="tools-stack">
+          <ActionQueue
+            actions={actions}
+            selectedActionId={selectedAction?.action_id || ""}
+            onRefresh={onRefreshActions}
+            onSelect={onSelectAction}
+            onApprove={onApprove}
+            onReject={onReject}
+            onExecute={onExecute}
+            busyActionId={busyActionId}
+          />
+          <DetailsPanel action={selectedAction} workItem={selectedWorkItem} onExecute={onExecute} busyActionId={busyActionId} />
+          <AuditViewer
+            auditRequestId={auditRequestId}
+            setAuditRequestId={setAuditRequestId}
+            auditRecords={auditRecords}
+            auditJson={auditJson}
+            onLoad={onLoadAudit}
+          />
+          <AgentMapPanel system={system} />
+          <RepairPanel hasError={hasSystemError} onAsk={onAsk} />
+          <ActionComposer onSubmit={onProposeAction} busy={busyCreate} />
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
   const next: Record<ActionStatus, number> = {
     proposed: 0,
@@ -1408,18 +1826,20 @@ function App() {
   const [actions, setActions] = useState<ActionRecord[]>([]);
   const [selectedAction, setSelectedAction] = useState<ActionRecord | null>(null);
   const [selectedWorkId, setSelectedWorkId] = useState("");
+  const [selectedOutcomeId, setSelectedOutcomeId] = useState("");
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
       role: "assistant",
-      content: "Send one prompt. I will route it through org-control, show the work stages, and put anything risky in the approval queue.",
+      content: "Tell me what you want done. I will route the work, show what is happening, and ask only when something needs your approval.",
     },
   ]);
   const [auditRequestId, setAuditRequestId] = useState("");
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [auditJson, setAuditJson] = useState("");
   const [notice, setNotice] = useState("");
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [busyStatus, setBusyStatus] = useState(false);
   const [busyActionId, setBusyActionId] = useState("");
   const [busyRequest, setBusyRequest] = useState(false);
@@ -1427,8 +1847,10 @@ function App() {
 
   const actionCounts = useMemo(() => countActions(actions), [actions]);
   const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
+  const outcomes = useMemo(() => deriveOutcomes(workItems, actions), [workItems, actions]);
   const activeWorkCount = workItems.filter((item) => item.status === "running").length;
   const hasSystemError = system.health === "error" || system.models === "error";
+  const systemReady = system.health === "ok" && system.models === "ok";
 
   function handleApiError(error: unknown) {
     const apiError = error as ApiError;
@@ -1560,6 +1982,7 @@ function App() {
             : item,
         ),
       );
+      setSelectedOutcomeId(localId);
       setChatMessages((current) => [
         ...current,
         {
@@ -1701,25 +2124,30 @@ function App() {
   }, []);
 
   return (
-    <main className="app-shell">
+    <main className="app-shell simple-shell">
       <div className="ambient-layer" aria-hidden="true">
         <div className="ambient-grid" />
         <div className="ambient-sweep" />
       </div>
-      <motion.header className="topbar" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.36 }}>
+      <motion.header className="topbar simple-topbar" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.36 }}>
         <div>
-          <span className="eyebrow">Local operator console</span>
-          <h1>Agent Org Control Room</h1>
-          <p>Prompt the agent, watch stages, approve queued actions, and inspect audit trails from one surface.</p>
+          <span className="eyebrow">Personal agent</span>
+          <h1>What do you want handled?</h1>
+          <p>Ask once. I will show the work, summarize the outcome, and only interrupt when a decision is actually needed.</p>
         </div>
         <div className="topbar-actions">
-          <span className="mode-pill">
+          <span className={`mode-pill ${systemReady ? "" : "warning"}`}>
             <ShieldCheck size={15} />
-            Trusted proxy
+            {systemReady ? "Ready" : "Checking"}
           </span>
+          {actionCounts.proposed > 0 && <span className="mode-pill attention">{actionCounts.proposed} needs you</span>}
           <button className="button" type="button" onClick={() => void refreshAll()} disabled={busyStatus}>
             <RefreshCcw size={16} />
-            Refresh all
+            Refresh
+          </button>
+          <button className="button" type="button" onClick={() => setToolsOpen(true)}>
+            <Settings size={16} />
+            Tools
           </button>
         </div>
       </motion.header>
@@ -1733,51 +2161,59 @@ function App() {
         </div>
       )}
 
-      <SystemStrip
-        system={system}
-        actionCounts={actionCounts}
-        activeWorkCount={activeWorkCount}
-      />
-
-      <CommandCenter onSubmit={(message) => void submitOrgRequest(message)} busy={busyRequest} />
-
-      <section className="operator-grid">
-        <div className="left-rail">
-          <AgentMapPanel system={system} />
-          <RepairPanel hasError={hasSystemError} onAsk={(message) => void submitOrgRequest(message)} />
-          <ActionComposer onSubmit={(form) => void proposeAction(form)} busy={busyCreate} />
-        </div>
-        <div className="center-stage">
-          <WorkstreamPanel
+      <section className="simple-control-grid">
+        <div className="simple-primary">
+          <SimpleChatPanel messages={chatMessages} busy={busyRequest} onSubmit={(message) => void submitOrgRequest(message)} />
+          <NowPanel
             workItems={workItems}
             actions={actions}
             selectedWorkId={selectedWorkId}
             onSelectWork={selectWork}
             onSelectAction={selectAction}
-          />
-          <ChatPanel messages={chatMessages} />
-        </div>
-        <div className="right-rail">
-          <ActionQueue
-            actions={actions}
-            selectedActionId={selectedAction?.action_id || ""}
-            onRefresh={refreshActions}
-            onSelect={selectAction}
             onApprove={approveAction}
             onReject={rejectAction}
-            onExecute={executeAction}
+            onSteer={(message) => void submitOrgRequest(message)}
             busyActionId={busyActionId}
           />
-          <DetailsPanel action={selectedAction} workItem={selectedWorkItem} onExecute={executeAction} busyActionId={busyActionId} />
-          <AuditViewer
-            auditRequestId={auditRequestId}
-            setAuditRequestId={setAuditRequestId}
-            auditRecords={auditRecords}
-            auditJson={auditJson}
-            onLoad={() => void loadAudit()}
-          />
         </div>
+        <OutcomesPanel
+          outcomes={outcomes}
+          selectedOutcomeId={selectedOutcomeId}
+          onSelectOutcome={(outcome) => {
+            setSelectedOutcomeId(outcome.id);
+            if (outcome.workItem) {
+              selectWork(outcome.workItem);
+            }
+            if (outcome.action) {
+              selectAction(outcome.action);
+            }
+          }}
+          onAsk={(message) => void submitOrgRequest(message)}
+        />
       </section>
+      <ToolsDrawer
+        open={toolsOpen}
+        onClose={() => setToolsOpen(false)}
+        system={system}
+        hasSystemError={hasSystemError}
+        actions={actions}
+        selectedAction={selectedAction}
+        selectedWorkItem={selectedWorkItem}
+        busyActionId={busyActionId}
+        busyCreate={busyCreate}
+        auditRequestId={auditRequestId}
+        auditRecords={auditRecords}
+        auditJson={auditJson}
+        setAuditRequestId={setAuditRequestId}
+        onRefreshActions={refreshActions}
+        onSelectAction={selectAction}
+        onApprove={approveAction}
+        onReject={rejectAction}
+        onExecute={executeAction}
+        onProposeAction={proposeAction}
+        onAsk={(message) => void submitOrgRequest(message)}
+        onLoadAudit={() => void loadAudit()}
+      />
     </main>
   );
 }
