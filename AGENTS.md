@@ -70,6 +70,8 @@ Phase 0H permits local reboot-resilience automation only:
 - No tokens are stored in frontend code or committed configuration.
 - Browser UIs may accept operator-entered tokens at runtime only. Token storage must be explicit and clearable by the operator.
 - Telegram, web UI, CLI, and future surfaces share the same gateway token and human approval token model unless a reviewed architecture decision changes it.
+- Continuous UI animation must be tied to active work, loading, health checks, approval attention, execution, or an operator-triggered state change.
+- Idle UI may still look polished, but it must not run decorative infinite motion just to create movement.
 
 ## Review discipline
 
