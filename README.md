@@ -173,7 +173,7 @@ See [docs/phase0d-live-ops.md](docs/phase0d-live-ops.md).
 
 ## Local Control Room
 
-Telegram is the fast phone command surface. The Control Room is the local web UI for richer chat, action creation, approval, repair guidance, and audit work.
+Telegram is the fast phone command surface. The Control Room is the local web UI for chat-first control: ask for work, watch the current run, review summarized outcomes, and approve queued actions.
 
 Start it with the rest of the stack:
 
@@ -211,11 +211,12 @@ See [docs/phase0h-reboot-resilience.md](docs/phase0h-reboot-resilience.md).
 
 Current Control Room workflow:
 
-1. Chat with the org for a manager and worker response.
-2. Create a proposed action from a preset.
-3. Approve or deny pending actions.
-4. Execute approved actions only when `org-control` has an allowlisted executor.
-5. Open audit records by `request_id`.
+1. Type a request in the chat box, or click a quick prompt.
+2. Watch the current run in `Happening now`.
+3. Review completed work in `Outcomes`.
+4. Ask follow-up questions about a selected outcome.
+5. Approve or deny queued actions when the UI asks.
+6. Open `Tools` only for detailed queue, audit, repair, or action creation work.
 
 ## Autonomy Direction
 

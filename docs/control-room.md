@@ -1,6 +1,6 @@
 # Local Control Room
 
-The Control Room is the local web interface for Agent Org. Telegram stays the quick command surface. The web UI is for chat, status, action creation, approval queues, work tracking, repair hints, and audit review.
+The Control Room is the local web interface for Agent Org. Telegram stays the quick command surface. The web UI is now chat-first: ask for work, watch the current run, review outcomes, and approve queued actions without handling service tokens or raw API details.
 
 ## Run With Docker
 
@@ -89,8 +89,11 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 
 - Show `org-control` health.
 - Show configured model aliases from `/api/models`.
-- Chat with `org-control` and show manager plus worker summaries.
-- Track Control Room requests as visible work items with intake, manager, research, planning, and audit stages.
+- Chat with `org-control` from the first screen.
+- Show quick prompt chips for common asks.
+- Track the selected request as visible work with intake, manager, research, planning, and audit stages.
+- Show summarized outcomes in a dedicated panel.
+- Let the operator ask follow-up questions about a selected outcome.
 - Explain the current agent roles so the operator knows what each part does.
 - Create proposed actions through `POST /api/actions/propose`.
 - List pending, approved, completed, rejected, and blocked actions from `/api/actions`.
@@ -106,11 +109,12 @@ Tool execution still runs through `org-control`. The Control Room does not run s
 ## How To Use It
 
 1. Open `http://127.0.0.1:3000`.
-2. Write a prompt in Command, or click one of the prompt chips.
-3. Watch the request appear in Live work with stage status.
-4. Use Action queue to approve, deny, inspect, or execute work items.
-5. Use Selected to inspect the policy reason, stages, result, and request id.
-6. Use Audit to inspect the request history.
+2. Type what you want handled in the chat box, or click a quick prompt.
+3. Watch `Happening now` for the current stage.
+4. Review `Outcomes` when the work finishes.
+5. Ask a follow-up in the outcome panel if the result is unclear.
+6. Approve or deny items when the page shows `Needs your approval`.
+7. Open `Tools` only when you want the detailed queue, audit trail, repair hints, or action composer.
 
 The safe smoke path is:
 
