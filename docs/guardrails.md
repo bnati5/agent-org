@@ -58,6 +58,8 @@ Phase 0E starts adding levels 3 and 4 for personal automation. Level 5 is allowe
 
 - `/org <request>` is the controlled Telegram entrypoint.
 - Hermes forwards requests to `org-control`; it does not issue approvals.
+- `/org remember <fact>` stores a bounded low-risk memory through `org-control`.
+- `/org memories` lists shared memories.
 - Handoff IDs are not returned to Telegram.
 - Non-`agentorg_request` tool calls are blocked in Telegram contexts by the plugin hook.
 - Telegram access uses numeric `TELEGRAM_ALLOWED_USERS`.
@@ -74,3 +76,13 @@ Vikunja and Telegram will provide human approval later. Until then, policy retur
 - Purchases, payments, subscriptions, financial trades, public posts, irreversible deletes, and messages to real people require approval until the exact workflow is promoted.
 - Agents must not bypass CAPTCHAs, paywalls, bans, rate limits, or platform anti-abuse systems.
 - Secrets stay in local env files or provider credential stores, not in prompts or audit logs.
+
+## Shared memory guardrails
+
+- `org-control` is the only automatic writer for shared long-term memory.
+- Workers cannot write shared memory directly.
+- Explicit remember requests and stable profile facts may be stored automatically after scanning.
+- Secret-shaped and prompt-injection-shaped entries are rejected.
+- Shared memory stays bounded and local under `runtime/memory`.
+- Recent request history stores only bounded redacted summaries, never raw transcripts.
+- WSL2 Hermes links to the same memory directory so Telegram and Control Room use one source of truth.

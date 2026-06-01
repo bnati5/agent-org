@@ -12,6 +12,7 @@ from org_control.config import Settings
 from org_control.graph.supervisor import SupervisorRunner
 from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
+from org_control.memory import MemoryWriteResult, SharedMemoryStore
 from org_control.models import (
     ActionDecisionRequest,
     ActionExecuteRequest,
@@ -25,6 +26,10 @@ from org_control.models import (
     AuditRecord,
     HealthResponse,
     ModelInfo,
+    MemoryEntry,
+    MemoryListResponse,
+    MemoryRememberRequest,
+    MemoryRememberResponse,
     OrgRequest,
     OrgResponse,
     PolicyDecision,
@@ -89,7 +94,13 @@ def _browser_safe_org_response(response: OrgResponse, request: Request) -> OrgRe
     return response
 
 
-def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handoffs: HandoffRegistry) -> APIRouter:
+def create_router(
+    settings: Settings,
+    audit: AuditLogger,
+    llm: LLMClient,
+    handoffs: HandoffRegistry,
+    memory: SharedMemoryStore,
+) -> APIRouter:
     router = APIRouter()
     actions = ActionLedger(settings=settings, audit=audit)
 
@@ -118,6 +129,24 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
                 detail="valid human approval token required",
             )
 
+    def audit_memory_write(*, request_id: str, result: MemoryWriteResult, source: str) -> None:
+        audit.write(
+            AuditRecord(
+                request_id=request_id,
+                timestamp=datetime.now(UTC),
+                event_type="memory_written" if result.stored else "memory_rejected",
+                from_agent=source,
+                to_agent="shared_memory",
+                department="memory",
+                allowed=result.stored,
+                reason=result.reason,
+                message_summary=summarize_message(result.content),
+                model_used=None,
+                trace_id=None,
+                metadata={"target": result.target},
+            )
+        )
+
     @router.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(status="ok", service=settings.app_name)
@@ -125,6 +154,7 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
     @router.get("/ready", response_model=HealthResponse)
     def ready() -> HealthResponse:
         settings.audit_dir.mkdir(parents=True, exist_ok=True)
+        memory.ensure_ready()
         return HealthResponse(status="ready", service=settings.app_name)
 
     @router.get("/v1/models", response_model=list[ModelInfo], dependencies=[Depends(require_gateway_token)])
@@ -172,10 +202,82 @@ def create_router(settings: Settings, audit: AuditLogger, llm: LLMClient, handof
                 handoffs=[],
             )
 
+        for result in memory.curate_message(request.message):
+            audit_memory_write(request_id=request_id, result=result, source="org_control_curator")
+        memory_context = memory.render_context()
+        if memory_context:
+            entries = memory.list_entries()
+            audit.write(
+                AuditRecord(
+                    request_id=request_id,
+                    timestamp=datetime.now(UTC),
+                    event_type="memory_recalled",
+                    from_agent="shared_memory",
+                    to_agent="executive_manager",
+                    department=request.department,
+                    allowed=True,
+                    reason="bounded persistent memory recalled for supervisor context",
+                    message_summary="persistent memory recalled",
+                    model_used=None,
+                    trace_id=None,
+                    metadata={
+                        "user_entry_count": len(entries["user"]),
+                        "memory_entry_count": len(entries["memory"]),
+                    },
+                )
+            )
         runner = SupervisorRunner(settings=settings, audit=audit, llm=llm, handoffs=handoffs)
-        response = runner.run(request_id=request_id, message=request.message, department=request.department)
+        response = runner.run(
+            request_id=request_id,
+            message=request.message,
+            department=request.department,
+            memory_context=memory_context,
+        )
+        memory.record_turn(
+            request_id=request_id,
+            user_message=request.message,
+            assistant_response=response.final_response,
+        )
+        audit.write(
+            AuditRecord(
+                request_id=request_id,
+                timestamp=datetime.now(UTC),
+                event_type="memory_written",
+                from_agent="org_control",
+                to_agent="shared_memory_history",
+                department=request.department,
+                allowed=True,
+                reason="bounded redacted work history stored",
+                message_summary=summarize_message(request.message),
+                model_used=None,
+                trace_id=None,
+                metadata={"target": "HISTORY.jsonl"},
+            )
+        )
         response.policy_decisions.insert(0, decision)
         return _browser_safe_org_response(response, http_request)
+
+    @router.get("/v1/memory", response_model=MemoryListResponse, dependencies=[Depends(require_gateway_token)])
+    def list_memory() -> MemoryListResponse:
+        entries = memory.list_entries()
+        return MemoryListResponse(
+            entries=[
+                *[MemoryEntry(target="user", content=content) for content in entries["user"]],
+                *[MemoryEntry(target="memory", content=content) for content in entries["memory"]],
+            ]
+        )
+
+    @router.post(
+        "/v1/memory/remember",
+        response_model=MemoryRememberResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def remember(request: MemoryRememberRequest) -> MemoryRememberResponse:
+        request_id = str(uuid4())
+        result = memory.add(target=request.target, content=request.content)
+        audit_memory_write(request_id=request_id, result=result, source=request.source)
+        entry = MemoryEntry(target=result.target, content=result.content) if result.stored else None
+        return MemoryRememberResponse(request_id=request_id, stored=result.stored, reason=result.reason, entry=entry)
 
     @router.post(
         "/v1/org/policy/evaluate",

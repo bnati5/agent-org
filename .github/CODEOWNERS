@@ -11,4 +11,5 @@ services/org-control/src/org_control/api/** @bnati5
 services/org-control/src/org_control/audit.py @bnati5
 services/org-control/src/org_control/config.py @bnati5
 services/org-control/src/org_control/handoffs.py @bnati5
+services/org-control/src/org_control/memory.py @bnati5
 services/org-control/src/org_control/policies.py @bnati5

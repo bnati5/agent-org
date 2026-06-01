@@ -21,6 +21,9 @@ AuditEventType = Literal[
     "action_rejected",
     "action_executed",
     "action_dry_run",
+    "memory_recalled",
+    "memory_written",
+    "memory_rejected",
 ]
 
 
@@ -114,6 +117,31 @@ class AuditRecord(BaseModel):
 class AuditQueryResponse(BaseModel):
     request_id: str
     records: list[AuditRecord]
+
+
+MemoryTarget = Literal["memory", "user"]
+
+
+class MemoryEntry(BaseModel):
+    target: MemoryTarget
+    content: str
+
+
+class MemoryListResponse(BaseModel):
+    entries: list[MemoryEntry]
+
+
+class MemoryRememberRequest(BaseModel):
+    target: MemoryTarget = "memory"
+    content: str = Field(min_length=1, max_length=500)
+    source: str = Field(default="operator", min_length=1, max_length=128)
+
+
+class MemoryRememberResponse(BaseModel):
+    request_id: str
+    stored: bool
+    reason: str
+    entry: MemoryEntry | None = None
 
 
 ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked"]

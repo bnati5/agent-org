@@ -23,10 +23,11 @@ class SupervisorRunner:
         self.workers = build_workers(settings)
         self.app = self._build_graph()
 
-    def run(self, *, request_id: str, message: str, department: str) -> OrgResponse:
+    def run(self, *, request_id: str, message: str, department: str, memory_context: str = "") -> OrgResponse:
         initial: SupervisorState = {
             "request_id": request_id,
             "message": message,
+            "memory_context": memory_context,
             "department": department,
             "route": "supervisor",
             "visited_workers": [],
@@ -99,7 +100,7 @@ class SupervisorRunner:
 
     def _run_worker(self, state: SupervisorState, worker_name: str) -> SupervisorState:
         worker = self.workers[worker_name]
-        result = worker.run(state["message"], self.llm)
+        result = worker.run(state["message"], self.llm, memory_context=state["memory_context"])
         state["workers"].append(result)
         state["visited_workers"].append(worker_name)
         decision = evaluate_message(
@@ -203,4 +204,6 @@ class SupervisorRunner:
 
     def _manager_prompt(self, state: SupervisorState) -> str:
         worker_text = "\n".join(f"{worker.agent}: {worker.content}" for worker in state["workers"])
-        return f"User request: {state['message']}\nWorker outputs:\n{worker_text}"
+        memory_context = state["memory_context"]
+        prefix = f"{memory_context}\n\n" if memory_context else ""
+        return f"{prefix}User request: {state['message']}\nWorker outputs:\n{worker_text}"

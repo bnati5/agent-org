@@ -193,11 +193,54 @@ def _handle_org_propose(args: str) -> str:
         return f"propose failed: {_safe_error(error)}"
 
 
+def _handle_org_remember(args: str) -> str:
+    content = args.strip()
+    if not content:
+        return "usage: /org remember <fact or preference>"
+    try:
+        result = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/memory/remember",
+            payload={
+                "target": "user" if re.search(r"(?i)\b(?:i|my|me)\b", content) else "memory",
+                "content": content,
+                "source": "hermes_telegram",
+            },
+        )
+        if not result.get("stored", False):
+            return f"memory not stored: {result.get('reason', 'unknown')}"
+        return f"remembered: {content}"
+    except Exception as error:
+        return f"remember failed: {_safe_error(error)}"
+
+
+def _handle_org_memories() -> str:
+    try:
+        data = _http_call("GET", f"{_org_control_url()}/v1/memory")
+        entries = data.get("entries") or []
+        if not entries:
+            return "no shared memories yet"
+        lines = [f"shared memories ({len(entries)}):"]
+        for entry in entries:
+            target = str(entry.get("target", "memory"))
+            content = str(entry.get("content", "")).strip()
+            if len(content) > 160:
+                content = f"{content[:157]}..."
+            lines.append(f"- [{target}] {content}")
+        return "\n".join(lines)
+    except Exception as error:
+        return f"memories command failed: {_safe_error(error)}"
+
+
 def _handle_org_command(raw_args: str) -> str:
     try:
         stripped = raw_args.strip()
         if stripped.lower().startswith("propose "):
             return _handle_org_propose(stripped[len("propose "):].strip())
+        if stripped.lower().startswith("remember "):
+            return _handle_org_remember(stripped[len("remember "):].strip())
+        if stripped.lower() == "memories":
+            return _handle_org_memories()
         if stripped.lower() == "actions":
             return _handle_actions_command("")
         if stripped.lower().startswith("approve "):
@@ -395,7 +438,7 @@ def register(ctx):
         handler=_handle_org_command,
         description=(
             "Send a request through org-control. Subcommands: propose <type> <target> <desc>, "
-            "actions, approve <id>, deny <id>."
+            "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )
     ctx.register_command(

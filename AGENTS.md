@@ -58,7 +58,9 @@ Phase 0H permits local reboot-resilience automation only:
 - Audit logs use daily rotation under `runtime/audit/audit-YYYY-MM-DD.jsonl`.
 - Audit retention is 30 days by default.
 - Protected `/v1` endpoints require `X-Agent-Org-Token` when `ORG_CONTROL_GATEWAY_TOKEN` is set.
-- Long-term memory writes are blocked unless approved.
+- Agent-originated long-term memory writes are blocked unless approved.
+- `org-control` may automatically save bounded low-risk user preferences and explicit remember requests after secret and injection scanning.
+- Shared memory uses Hermes-compatible `runtime/memory/MEMORY.md` and `runtime/memory/USER.md` files.
 - Knowledge artifact writes from workers become draft proposals.
 - Personal-use autonomy is allowed, but raw secrets, passwords, tokens, and private files must not be stored in prompts or audit logs.
 

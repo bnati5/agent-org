@@ -8,6 +8,7 @@ from org_control.models import HandoffInfo, PolicyDecision, WorkerResult
 class SupervisorState(TypedDict):
     request_id: str
     message: str
+    memory_context: str
     department: str
     route: str
     visited_workers: list[str]

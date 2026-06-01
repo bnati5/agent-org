@@ -238,6 +238,48 @@ def test_org_propose_missing_args_returns_usage():
     assert "usage" in result.lower()
 
 
+def test_org_remember_subcommand_stores_shared_memory(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(
+            {
+                "request_id": "req-memory",
+                "stored": True,
+                "reason": "memory entry stored",
+                "entry": {"target": "user", "content": "I prefer concise updates"},
+            }
+        )
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("remember I prefer concise updates")
+
+    assert captured["url"].endswith("/v1/memory/remember")
+    assert captured["payload"]["target"] == "user"
+    assert "remembered" in result
+
+
+def test_org_memories_subcommand_lists_shared_memory(monkeypatch):
+    plugin = load_plugin()
+
+    monkeypatch.setattr(
+        plugin.urllib.request,
+        "urlopen",
+        lambda request, timeout: FakeResponse(
+            {"entries": [{"target": "user", "content": "I prefer concise updates"}]}
+        ),
+    )
+
+    result = plugin._handle_org_command("memories")
+
+    assert "shared memories" in result
+    assert "I prefer concise updates" in result
+
+
 def test_org_actions_subcommand_lists_pending_proposed(monkeypatch):
     plugin = load_plugin()
 
