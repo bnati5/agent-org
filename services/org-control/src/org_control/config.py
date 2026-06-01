@@ -22,6 +22,12 @@ class Settings:
     audit_dir: Path = Path("runtime/audit")
     audit_retention_days: int = 30
     action_dir: Path = Path("runtime/actions")
+    memory_dir: Path = Path("runtime/memory")
+    memory_char_limit: int = 2200
+    user_memory_char_limit: int = 1375
+    memory_history_turn_limit: int = 4
+    memory_history_char_limit: int = 1800
+    memory_history_storage_turn_limit: int = 200
 
 
 def _int_env(name: str, default: int) -> int:
@@ -47,4 +53,10 @@ def get_settings() -> Settings:
         audit_dir=Path(os.getenv("AUDIT_DIR", "runtime/audit")),
         audit_retention_days=_int_env("AUDIT_RETENTION_DAYS", 30),
         action_dir=Path(os.getenv("ACTION_DIR", "runtime/actions")),
+        memory_dir=Path(os.getenv("MEMORY_DIR", "runtime/memory")),
+        memory_char_limit=_int_env("MEMORY_CHAR_LIMIT", 2200),
+        user_memory_char_limit=_int_env("USER_MEMORY_CHAR_LIMIT", 1375),
+        memory_history_turn_limit=_int_env("MEMORY_HISTORY_TURN_LIMIT", 4),
+        memory_history_char_limit=_int_env("MEMORY_HISTORY_CHAR_LIMIT", 1800),
+        memory_history_storage_turn_limit=_int_env("MEMORY_HISTORY_STORAGE_TURN_LIMIT", 200),
     )

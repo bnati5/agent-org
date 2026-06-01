@@ -40,11 +40,12 @@ else
   echo "Hermes is not installed in WSL2. Install Hermes, then rerun this script to enable the plugin."
 fi
 echo "If Telegram cannot approve actions, run scripts/setup-org-control-token.ps1 -MirrorToHermes and restart Hermes."
+echo "For shared persistent memory, run scripts/link-hermes-shared-memory.ps1 once from PowerShell."
 '@
 
 $TempScript = New-TemporaryFile
 try {
-    Set-Content -Path $TempScript -Value $InstallCommand -Encoding ASCII
+    Set-Content -Path $TempScript -Value ($InstallCommand -replace "`r`n", "`n") -Encoding ASCII -NoNewline
     $WslScript = Convert-ToWslPath $TempScript
     wsl.exe bash $WslScript $WslPluginSource
 }

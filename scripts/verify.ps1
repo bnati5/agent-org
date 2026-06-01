@@ -153,6 +153,11 @@ Invoke-Step "API smoke tests" {
         }
     }
 
+    $memory = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/memory" -Headers $headers -TimeoutSec 5
+    if ($memory.PSObject.Properties.Name -notcontains "entries") {
+        Fail "Shared memory endpoint failed"
+    }
+
     $body = @{
         message = "Research constraints and plan implementation steps."
         department = "phase0"

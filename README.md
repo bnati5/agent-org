@@ -12,6 +12,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Offline stub model behavior for tests.
 - Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
 - Local Control Room web UI for chat, dashboards, action creation, approvals, repair hints, and audit review.
+- Shared Hermes-compatible persistent memory across Telegram and Control Room.
 
 ## What does not run yet
 
@@ -130,6 +131,12 @@ Install the plugin into WSL2 with:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-agentorg-plugin.ps1
 ```
 
+Link WSL2 Hermes to the shared Agent Org memory directory once:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\link-hermes-shared-memory.ps1
+```
+
 Run the optional smoke check with:
 
 ```powershell
@@ -137,6 +144,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-hermes-org-c
 ```
 
 See [docs/phase0c-hermes-telegram.md](docs/phase0c-hermes-telegram.md).
+See [docs/shared-memory.md](docs/shared-memory.md).
 
 Install the plugin into native Windows Hermes with:
 

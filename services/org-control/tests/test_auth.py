@@ -77,3 +77,12 @@ def test_org_request_accepts_gateway_token_when_configured(tmp_path):
 
     assert response.status_code == 200
     assert response.json()["request_id"]
+
+
+def test_memory_endpoint_requires_gateway_token_when_configured(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path, memory_dir=tmp_path / "memory", org_control_gateway_token="test-token"))
+    client = TestClient(app)
+
+    response = client.get("/v1/memory")
+
+    assert response.status_code == 401

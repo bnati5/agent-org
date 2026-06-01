@@ -110,3 +110,16 @@ Sources checked:
 
 - https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/cron.md
 - https://docs.ntfy.sh/publish/
+
+## Shared memory source refresh
+
+- Hermes built-in memory uses bounded `MEMORY.md` and `USER.md` files under the active Hermes profile.
+- Hermes injects those files into later turns and provides a proactive memory tool for durable facts and preferences.
+- Hermes memory writes use locking, atomic replacement, duplicate prevention, and lightweight injection scanning.
+- Agent Org previously bypassed this benefit because `/org` posted directly to `org-control`.
+- The accepted fix is one Hermes-compatible shared local memory directory used by `org-control` and linked into WSL2 Hermes.
+- A bounded redacted `HISTORY.jsonl` file adds recent-work continuity for `/org` and Control Room follow-up requests without storing raw transcripts.
+
+Source checked:
+
+- https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md

@@ -112,6 +112,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-hermes-age
 
 The repo source remains authoritative. The script copies it to WSL2 under `~/.hermes/plugins/agent-org-control` and enables the plugin if Hermes is installed.
 
+Link Hermes to the shared Agent Org memory directory once:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\link-hermes-shared-memory.ps1
+```
+
+This makes Hermes and `org-control` use the same bounded `MEMORY.md` and `USER.md` files. See [shared-memory.md](shared-memory.md).
+
 ## Native Windows Beta Fallback
 
 Install native Windows Hermes from PowerShell:

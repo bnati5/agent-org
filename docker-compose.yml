@@ -10,12 +10,14 @@ services:
     environment:
       AUDIT_DIR: /app/runtime/audit
       ACTION_DIR: /app/runtime/actions
+      MEMORY_DIR: /app/runtime/memory
       LITELLM_BASE_URL: http://litellm:4000/v1
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./runtime/audit:/app/runtime/audit
       - ./runtime/actions:/app/runtime/actions
+      - ./runtime/memory:/app/runtime/memory
     depends_on:
       litellm:
         condition: service_healthy
