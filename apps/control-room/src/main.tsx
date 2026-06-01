@@ -1,17 +1,26 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Clock3,
   Cpu,
   Eye,
   FileText,
+  Hexagon,
   ListChecks,
   MessageSquareText,
   Play,
@@ -31,15 +40,10 @@ import "./styles.css";
 
 const DEFAULT_API_BASE = "/api";
 const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE);
+const ACTIONS_REFRESH_MS = 8000;
 
-type HealthResponse = {
-  status: string;
-  service: string;
-};
-
-type ModelInfo = {
-  id: string;
-};
+type HealthResponse = { status: string; service: string };
+type ModelInfo = { id: string };
 
 type PolicyDecision = {
   allowed: boolean;
@@ -49,7 +53,11 @@ type PolicyDecision = {
 
 type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked";
 type ActionRisk = "low" | "medium" | "high";
-type ActionType = "browser_read" | "browser_write" | "account_create" | "message_send";
+type ActionType =
+  | "browser_read"
+  | "browser_write"
+  | "account_create"
+  | "message_send";
 
 type ActionRecord = {
   action_id: string;
@@ -83,11 +91,7 @@ type AuditRecord = {
   metadata: Record<string, unknown>;
 };
 
-type WorkerResult = {
-  agent: string;
-  content: string;
-  model_used: string;
-};
+type WorkerResult = { agent: string; content: string; model_used: string };
 
 type OrgResponse = {
   request_id: string;
@@ -103,6 +107,7 @@ type ChatMessage = {
   content: string;
   request_id?: string;
   workers?: WorkerResult[];
+  isError?: boolean;
 };
 
 type ActionExecuteResponse = {
@@ -110,17 +115,17 @@ type ActionExecuteResponse = {
   output: Record<string, unknown> | null;
 };
 
-type ApiError = {
-  status: number;
-  message: string;
-};
+type ApiError = { status: number; message: string };
+
+type ConnState = "unknown" | "ok" | "error";
 
 type SystemState = {
-  health: "unknown" | "ok" | "error";
-  models: "unknown" | "ok" | "error";
+  health: ConnState;
+  models: ConnState;
   healthText: string;
   modelsText: string;
   modelIds: string[];
+  lastCheckedAt: string;
 };
 
 type ActionFormState = {
@@ -147,12 +152,7 @@ type WorkItem = {
 
 type StageState = "waiting" | "active" | "complete" | "blocked";
 
-type Stage = {
-  key: string;
-  label: string;
-  state: StageState;
-  detail: string;
-};
+type Stage = { key: string; label: string; state: StageState; detail: string };
 
 type OutcomeRecord = {
   id: string;
@@ -170,75 +170,128 @@ type OutcomeRecord = {
 type MissionStarter = {
   id: string;
   label: string;
-  kicker: string;
+  hint: string;
   prompt: string;
-  outcome: string;
-  route: string[];
+  icon: React.ReactNode;
 };
 
-type AgentInfo = {
-  icon: React.ReactNode;
+type AgentNode = {
+  key: string;
   name: string;
   label: string;
-  nodeClass: string;
+  role: "gate" | "manager" | "research" | "planning" | "audit";
+  x: number;
+  y: number;
+  icon: React.ReactNode;
   detail: string;
-  current: string;
-  next: string;
-  state: "unknown" | "ok" | "error";
 };
 
-const emptySystem: SystemState = {
-  health: "unknown",
-  models: "unknown",
-  healthText: "Not checked",
-  modelsText: "Not checked",
-  modelIds: [],
-};
-
-const missionStarters: MissionStarter[] = [
+const AGENT_NODES: AgentNode[] = [
   {
-    id: "health",
-    label: "Check the system",
-    kicker: "Fast readiness scan",
-    prompt: "Check system readiness, explain any problem in plain language, and propose the safest next step.",
-    outcome: "You get a short health readout and a recovery path if something is off.",
-    route: ["Control gate", "Manager", "Planner", "Audit trail"],
+    key: "gate",
+    name: "org-control",
+    label: "Gate",
+    role: "gate",
+    x: 18,
+    y: 50,
+    icon: <ShieldCheck size={12} />,
+    detail: "Policy, audit, and execution gateway. Every interface lands here.",
   },
   {
-    id: "approvals",
-    label: "Review approvals",
-    kicker: "What needs me",
-    prompt: "Review the current approval queue and tell me what needs my attention first.",
-    outcome: "You get the important queued actions in priority order.",
-    route: ["Control gate", "Manager", "Research", "Audit trail"],
+    key: "manager",
+    name: "executive_manager",
+    label: "Manager",
+    role: "manager",
+    x: 50,
+    y: 28,
+    icon: <Bot size={12} />,
+    detail: "Routes prompts to workers and returns a final answer.",
   },
   {
-    id: "working",
-    label: "What is running",
-    kicker: "Live work summary",
-    prompt: "Summarize what the bot is working on, what finished recently, and what is blocked.",
-    outcome: "You get a readable status report instead of raw logs.",
-    route: ["Control gate", "Manager", "Research", "Planner"],
+    key: "research",
+    name: "research_worker",
+    label: "Research",
+    role: "research",
+    x: 82,
+    y: 18,
+    icon: <Search size={12} />,
+    detail: "Checks facts, surfaces constraints and references.",
   },
   {
-    id: "local-read",
-    label: "Create safe test",
-    kicker: "Approval flow demo",
-    prompt: "Create a safe local browser read test action so I can approve it from the queue.",
-    outcome: "A harmless local action appears in the approval queue.",
-    route: ["Control gate", "Manager", "Planner", "Audit trail"],
+    key: "planning",
+    name: "planning_worker",
+    label: "Planning",
+    role: "planning",
+    x: 82,
+    y: 78,
+    icon: <ClipboardList size={12} />,
+    detail: "Breaks output into ordered next steps and flags risk.",
   },
   {
-    id: "audit",
-    label: "Explain evidence",
-    kicker: "Audit trail help",
-    prompt: "Explain how I should inspect the latest request audit trail and what evidence matters.",
-    outcome: "You get a plain-language guide for checking what happened.",
-    route: ["Control gate", "Manager", "Research", "Audit trail"],
+    key: "audit",
+    name: "audit_log",
+    label: "Audit",
+    role: "audit",
+    x: 50,
+    y: 78,
+    icon: <FileText size={12} />,
+    detail: "Records evidence for every request and decision.",
   },
 ];
 
-const missionModifiers = [
+const AGENT_LINKS: Array<{ from: string; to: string; delay: number }> = [
+  { from: "gate", to: "manager", delay: 0 },
+  { from: "manager", to: "research", delay: 1 },
+  { from: "manager", to: "planning", delay: 2 },
+  { from: "manager", to: "audit", delay: 3 },
+  { from: "research", to: "audit", delay: 2 },
+  { from: "planning", to: "audit", delay: 3 },
+];
+
+const MISSIONS: MissionStarter[] = [
+  {
+    id: "health",
+    label: "System readiness",
+    hint: "Fast health and model scan",
+    prompt:
+      "Check system readiness, explain any problem in plain language, and propose the safest next step.",
+    icon: <Activity size={14} />,
+  },
+  {
+    id: "approvals",
+    label: "Triage approvals",
+    hint: "What needs me, prioritised",
+    prompt:
+      "Review the current approval queue and tell me what needs my attention first.",
+    icon: <ListChecks size={14} />,
+  },
+  {
+    id: "live",
+    label: "Now running",
+    hint: "Live work summary",
+    prompt:
+      "Summarize what the bot is working on, what finished recently, and what is blocked.",
+    icon: <Radio size={14} />,
+  },
+  {
+    id: "demo",
+    label: "Demo action flow",
+    hint: "Safe local approval demo",
+    prompt:
+      "Create a safe local browser read test action so I can approve it from the queue.",
+    icon: <Sparkles size={14} />,
+  },
+  {
+    id: "audit",
+    label: "Read the audit",
+    hint: "Evidence walkthrough",
+    prompt:
+      "Explain how I should inspect the latest request audit trail and what evidence matters.",
+    icon: <FileText size={14} />,
+  },
+];
+
+const MODIFIERS = [
   "Local only",
   "Draft first",
   "Show evidence",
@@ -246,7 +299,14 @@ const missionModifiers = [
   "Explain like I am new",
 ];
 
-const actionPresets: Array<ActionFormState & { label: string; hint: string }> = [
+const QUICK_PROMPTS = [
+  "What is happening right now?",
+  "Summarize recent outcomes",
+  "What should I look at next?",
+  "Run a smoke test",
+];
+
+const ACTION_PRESETS: Array<ActionFormState & { label: string; hint: string }> = [
   {
     label: "Read local page",
     hint: "Safe local test",
@@ -264,7 +324,7 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
     risk: "medium",
   },
   {
-    label: "Create account draft",
+    label: "Account draft",
     hint: "Draft only",
     action_type: "account_create",
     target: "service://example",
@@ -272,7 +332,7 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
     risk: "medium",
   },
   {
-    label: "Send message draft",
+    label: "Message draft",
     hint: "High risk",
     action_type: "message_send",
     target: "contact://review-required",
@@ -281,40 +341,48 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
   },
 ];
 
-const panelMotion = {
-  hidden: { opacity: 0, y: 18, scale: 0.985 },
-  visible: { opacity: 1, y: 0, scale: 1 },
+const EMPTY_SYSTEM: SystemState = {
+  health: "unknown",
+  models: "unknown",
+  healthText: "Not checked yet",
+  modelsText: "Not checked yet",
+  modelIds: [],
+  lastCheckedAt: "",
 };
 
 const itemMotion = {
-  hidden: { opacity: 0, y: 10, scale: 0.98 },
+  hidden: { opacity: 0, y: 10, scale: 0.99 },
   visible: { opacity: 1, y: 0, scale: 1 },
-  exit: { opacity: 0, y: -8, scale: 0.98 },
+  exit: { opacity: 0, y: -6, scale: 0.99 },
 };
+
+/* ----------------------------- helpers ----------------------------- */
 
 function resolveApiBase(rawValue: string | undefined) {
   const value = (rawValue || DEFAULT_API_BASE).trim() || DEFAULT_API_BASE;
-  if (value.startsWith("/")) {
-    return value;
-  }
-
+  if (value.startsWith("/")) return value;
   try {
     const url = new URL(value);
-    const hostname = url.hostname.toLowerCase();
-    const isLoopback = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+    const host = url.hostname.toLowerCase();
+    const isLoopback =
+      host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
     const isHttp = url.protocol === "http:" || url.protocol === "https:";
-    if (isLoopback && isHttp) {
-      return url.toString().replace(/\/$/, "");
-    }
+    if (isLoopback && isHttp) return url.toString().replace(/\/$/, "");
   } catch {
     return DEFAULT_API_BASE;
   }
-
   return DEFAULT_API_BASE;
 }
 
 function shortId(value: string) {
   return value.slice(0, 8);
+}
+
+function formatTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
 }
 
 function formatDate(value: string) {
@@ -326,52 +394,48 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
-function formatTime(value: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
+function relativeTime(value: string) {
+  const target = new Date(value).getTime();
+  const now = Date.now();
+  const diff = Math.round((target - now) / 1000);
+  const abs = Math.abs(diff);
+  if (abs < 60) return diff < 0 ? `${abs}s ago` : `in ${abs}s`;
+  if (abs < 3600)
+    return diff < 0 ? `${Math.round(abs / 60)}m ago` : `in ${Math.round(abs / 60)}m`;
+  if (abs < 86400)
+    return diff < 0
+      ? `${Math.round(abs / 3600)}h ago`
+      : `in ${Math.round(abs / 3600)}h`;
+  return formatDate(value);
 }
 
 function statusText(status: ActionStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-function summarizeText(value: string, maxLength = 190) {
+function summarizeText(value: string, maxLength = 180) {
   const clean = value.replace(/\s+/g, " ").trim();
-  if (clean.length <= maxLength) {
-    return clean;
-  }
-  return `${clean.slice(0, maxLength - 3)}...`;
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength - 1)}…`;
 }
 
 function formatActionResult(result: Record<string, unknown> | null) {
-  if (!result) {
-    return "";
-  }
-
+  if (!result) return "";
   const title = typeof result.title === "string" ? result.title : "";
   const text = typeof result.text === "string" ? result.text : "";
   const url = typeof result.url === "string" ? result.url : "";
   const parts = [title, text, url].filter(Boolean);
-  if (parts.length > 0) {
-    return parts.join("\n");
-  }
-
+  if (parts.length > 0) return parts.join("\n");
   return JSON.stringify(result, null, 2);
 }
 
 function queueLabel(status: ActionStatus) {
-  if (status === "proposed") {
-    return "Needs you";
-  }
-  if (status === "approved") {
-    return "Ready";
-  }
-  if (status === "executed") {
-    return "Done";
-  }
-  return "Closed";
+  if (status === "proposed") return "Needs you";
+  if (status === "approved") return "Ready";
+  if (status === "executed") return "Executed";
+  if (status === "rejected") return "Denied";
+  if (status === "blocked") return "Blocked";
+  return statusText(status);
 }
 
 function actionVerb(actionType: string) {
@@ -384,32 +448,12 @@ function actionVerb(actionType: string) {
   return labels[actionType] || actionType;
 }
 
-function safeActionDetails(action: ActionRecord) {
-  return {
-    action_id: action.action_id,
-    request_id: action.request_id,
-    created_at: action.created_at,
-    updated_at: action.updated_at,
-    status: action.status,
-    proposer: action.proposer,
-    department: action.department,
-    action_type: action.action_type,
-    target: action.target,
-    description: action.description,
-    risk: action.risk,
-    decision: action.decision,
-    payload_keys: Object.keys(action.payload),
-    has_result: action.result !== null,
-  };
-}
-
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
   if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const text = await response.text();
   const data = text ? JSON.parse(text) : {};
@@ -422,74 +466,29 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   return data as T;
 }
 
-function Dot({ state }: { state: "unknown" | "ok" | "error" }) {
-  return <span className={`dot ${state}`} aria-label={state} />;
-}
-
-function MotionPanel({
-  className,
-  children,
-  delay = 0,
-}: {
-  className: string;
-  children: React.ReactNode;
-  delay?: number;
-}) {
-  const reduceMotion = useReducedMotion();
-  return (
-    <motion.section
-      className={className}
-      variants={panelMotion}
-      initial={reduceMotion ? false : "hidden"}
-      animate="visible"
-      transition={{ duration: 0.42, delay, ease: [0.22, 1, 0.36, 1] }}
-    >
-      {children}
-    </motion.section>
-  );
-}
-
-function TelemetryBars({ active = false }: { active?: boolean }) {
-  const bars = Array.from({ length: 12 }, (_, index) => index);
-  return (
-    <div className={`telemetry-bars ${active ? "active" : ""}`} aria-hidden="true">
-      {bars.map((index) => (
-        <span key={index} />
-      ))}
-    </div>
-  );
-}
-
-function CommandVisual({ busy }: { busy: boolean }) {
-  return (
-    <div className={`command-visual ${busy ? "busy" : ""}`} aria-hidden="true">
-      <div className="circuit-grid" />
-      <div className="scan-line" />
-      <div className="route route-a" />
-      <div className="route route-b" />
-      <div className="route route-c" />
-      <TelemetryBars active={busy} />
-    </div>
-  );
-}
-
-function StageDot({ state }: { state: StageState }) {
-  if (state === "complete") {
-    return <CheckCircle2 size={16} />;
-  }
-  if (state === "blocked") {
-    return <AlertTriangle size={16} />;
-  }
-  if (state === "active") {
-    return <Radio size={16} />;
-  }
-  return <Clock3 size={16} />;
+function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
+  const next: Record<ActionStatus, number> = {
+    proposed: 0,
+    approved: 0,
+    rejected: 0,
+    executed: 0,
+    blocked: 0,
+  };
+  for (const action of actions) next[action.status] += 1;
+  return next;
 }
 
 function deriveRequestStages(item: WorkItem): Stage[] {
-  const hasManager = Boolean(item.final_response || item.manager || item.auditRecords.some((record) => record.from_agent.includes("manager")));
-  const hasResearch = item.workers.some((worker) => worker.agent === "research_worker");
-  const hasPlanning = item.workers.some((worker) => worker.agent === "planning_worker");
+  const hasManager =
+    Boolean(item.final_response) ||
+    Boolean(item.manager) ||
+    item.auditRecords.some((r) => r.from_agent.includes("manager"));
+  const hasResearch = item.workers.some(
+    (w) => w.agent === "research_worker"
+  );
+  const hasPlanning = item.workers.some(
+    (w) => w.agent === "planning_worker"
+  );
   const hasAudit = item.auditRecords.length > 0;
   const isError = item.status === "error";
 
@@ -503,42 +502,67 @@ function deriveRequestStages(item: WorkItem): Stage[] {
     {
       key: "manager",
       label: "Manager",
-      state: hasManager ? "complete" : item.status === "running" ? "active" : "waiting",
+      state: hasManager
+        ? "complete"
+        : item.status === "running"
+        ? "active"
+        : "waiting",
       detail: item.manager || "executive_manager is coordinating.",
     },
     {
       key: "research",
       label: "Research",
-      state: hasResearch ? "complete" : hasManager && item.status === "running" ? "active" : "waiting",
-      detail: hasResearch ? "research_worker returned a summary." : "Waiting for research_worker.",
+      state: hasResearch
+        ? "complete"
+        : hasManager && item.status === "running"
+        ? "active"
+        : "waiting",
+      detail: hasResearch
+        ? "research_worker returned a summary."
+        : "Waiting for research_worker.",
     },
     {
       key: "planning",
       label: "Planning",
-      state: hasPlanning ? "complete" : hasResearch && item.status === "running" ? "active" : "waiting",
-      detail: hasPlanning ? "planning_worker returned next steps." : "Waiting for planning_worker.",
+      state: hasPlanning
+        ? "complete"
+        : hasResearch && item.status === "running"
+        ? "active"
+        : "waiting",
+      detail: hasPlanning
+        ? "planning_worker returned next steps."
+        : "Waiting for planning_worker.",
     },
     {
       key: "audit",
       label: "Audit",
-      state: hasAudit ? "complete" : item.status === "complete" ? "active" : "waiting",
-      detail: hasAudit ? `${item.auditRecords.length} audit records loaded.` : "Audit will load after completion.",
+      state: hasAudit
+        ? "complete"
+        : item.status === "complete"
+        ? "active"
+        : "waiting",
+      detail: hasAudit
+        ? `${item.auditRecords.length} audit records loaded.`
+        : "Audit will load after completion.",
     },
   ];
 
   if (isError) {
-    return stages.map((stage) => (stage.state === "active" || stage.state === "waiting" ? { ...stage, state: "blocked" } : stage));
+    return stages.map((stage) =>
+      stage.state === "active" || stage.state === "waiting"
+        ? { ...stage, state: "blocked" }
+        : stage
+    );
   }
-
   return stages;
 }
 
 function deriveActionStages(action: ActionRecord): Stage[] {
   const proposed = Boolean(action.created_at);
-  const approved = action.status === "approved" || action.status === "executed";
+  const approved =
+    action.status === "approved" || action.status === "executed";
   const executed = action.status === "executed";
   const blocked = action.status === "blocked" || action.status === "rejected";
-
   return [
     {
       key: "proposed",
@@ -549,908 +573,87 @@ function deriveActionStages(action: ActionRecord): Stage[] {
     {
       key: "policy",
       label: "Policy",
-      state: action.decision.allowed ? "complete" : blocked ? "blocked" : "active",
+      state: action.decision.allowed
+        ? "complete"
+        : blocked
+        ? "blocked"
+        : "active",
       detail: action.decision.reason,
     },
     {
       key: "approval",
       label: "Approval",
-      state: approved ? "complete" : action.status === "proposed" ? "active" : blocked ? "blocked" : "waiting",
-      detail: action.status === "proposed" ? "Waiting for your decision." : `Status is ${action.status}.`,
+      state: approved
+        ? "complete"
+        : action.status === "proposed"
+        ? "active"
+        : blocked
+        ? "blocked"
+        : "waiting",
+      detail:
+        action.status === "proposed"
+          ? "Waiting for your decision."
+          : `Status is ${action.status}.`,
     },
     {
       key: "execution",
       label: "Execution",
-      state: executed ? "complete" : action.status === "approved" ? "active" : blocked ? "blocked" : "waiting",
-      detail: executed ? "Execution result is available." : "Runs only after approval.",
-    },
-  ];
-}
-
-function SystemStrip({
-  system,
-  actionCounts,
-  activeWorkCount,
-}: {
-  system: SystemState;
-  actionCounts: Record<ActionStatus, number>;
-  activeWorkCount: number;
-}) {
-  const systemOk = system.health === "ok" && system.models === "ok";
-  const reduceMotion = useReducedMotion();
-  const tiles = [
-    {
-      className: "system-tile main",
-      ringClass: systemOk ? "ok" : "warn",
-      icon: <Activity size={20} />,
-      label: "System",
-      value: systemOk ? "Ready" : "Needs attention",
-      detail: system.healthText,
+      state: executed
+        ? "complete"
+        : action.status === "approved"
+        ? "active"
+        : blocked
+        ? "blocked"
+        : "waiting",
+      detail: executed
+        ? "Execution result is available."
+        : "Runs only after approval.",
     },
     {
-      className: "system-tile",
-      ringClass: "blue",
-      icon: <Cpu size={18} />,
-      label: "Models",
-      value: `${system.modelIds.length || 0}`,
-      detail: system.modelsText,
-    },
-    {
-      className: "system-tile",
-      ringClass: "amber",
-      icon: <ListChecks size={18} />,
-      label: "Needs you",
-      value: `${actionCounts.proposed}`,
-      detail: `${actionCounts.approved} ready to run`,
-    },
-    {
-      className: "system-tile",
-      ringClass: "violet",
-      icon: <Radio size={18} />,
-      label: "Now",
-      value: `${activeWorkCount}`,
-      detail: `active request${activeWorkCount === 1 ? "" : "s"}`,
-    },
-  ];
-
-  return (
-    <section className="system-strip" aria-label="System overview">
-      {tiles.map((tile, index) => (
-        <motion.div
-          className={tile.className}
-          key={tile.label}
-          variants={itemMotion}
-          initial={reduceMotion ? false : "hidden"}
-          animate="visible"
-          transition={{ duration: 0.38, delay: index * 0.04, ease: [0.22, 1, 0.36, 1] }}
-        >
-          <span className={`system-ring ${tile.ringClass}`}>{tile.icon}</span>
-          <div>
-            <span className="eyebrow">{tile.label}</span>
-            <strong>{tile.value}</strong>
-            <p>{tile.detail}</p>
-          </div>
-        </motion.div>
-      ))}
-    </section>
-  );
-}
-
-function CommandCenter({
-  onSubmit,
-  busy,
-}: {
-  onSubmit: (message: string) => void;
-  busy: boolean;
-}) {
-  const [message, setMessage] = useState("Run a simple smoke test and tell me what happened.");
-  const [selectedMissionId, setSelectedMissionId] = useState(missionStarters[0].id);
-  const [selectedModifiers, setSelectedModifiers] = useState<string[]>(["Local only", "Show evidence"]);
-  const selectedMission = missionStarters.find((mission) => mission.id === selectedMissionId) || missionStarters[0];
-
-  function selectMission(mission: MissionStarter) {
-    setSelectedMissionId(mission.id);
-    setMessage(mission.prompt);
-  }
-
-  function toggleModifier(modifier: string) {
-    setSelectedModifiers((current) => (current.includes(modifier) ? current.filter((item) => item !== modifier) : [...current, modifier]));
-  }
-
-  function composedPrompt(value = message) {
-    const base = value.trim();
-    const modifiers = selectedModifiers.length > 0 ? ` Operator preferences: ${selectedModifiers.join(", ")}.` : "";
-    return `${base}${modifiers}`;
-  }
-
-  function submit(value = message) {
-    const next = composedPrompt(value);
-    if (!next || busy) {
-      return;
-    }
-    onSubmit(next);
-    setMessage("");
-  }
-
-  return (
-    <MotionPanel className="command-center" delay={0.04}>
-      <CommandVisual busy={busy} />
-      <div className="command-copy">
-        <span className="eyebrow">Command</span>
-        <h2>Pick a mission, adjust the chips, then start.</h2>
-      </div>
-      <div className="mission-starter-grid" aria-label="Mission starters">
-        {missionStarters.map((mission) => (
-          <motion.button
-            className={`mission-card ${selectedMissionId === mission.id ? "selected" : ""}`}
-            type="button"
-            key={mission.id}
-            onClick={() => selectMission(mission)}
-            whileHover={{ y: -3 }}
-            whileTap={{ scale: 0.985 }}
-          >
-            <span>{mission.kicker}</span>
-            <strong>{mission.label}</strong>
-          </motion.button>
-        ))}
-      </div>
-      <div className="prompt-box">
-        <textarea
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          placeholder="Tell the agent what you want done"
-          rows={3}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              submit();
-            }
-          }}
-        />
-        <button className="button primary send-button" type="button" onClick={() => submit()} disabled={busy || !message.trim()}>
-          <Send size={17} />
-          {busy ? "Working" : "Send"}
-        </button>
-      </div>
-      <div className="modifier-row" aria-label="Mission modifiers">
-        {missionModifiers.map((modifier) => (
-          <button
-            className={`modifier-chip ${selectedModifiers.includes(modifier) ? "selected" : ""}`}
-            type="button"
-            key={modifier}
-            onClick={() => toggleModifier(modifier)}
-            disabled={busy}
-          >
-            <Sparkles size={14} />
-            {modifier}
-          </button>
-        ))}
-      </div>
-      <div className="preflight-card">
-        <div>
-          <span className="eyebrow">Preflight</span>
-          <strong>{selectedMission.outcome}</strong>
-          <p>
-            Route: {selectedMission.route.join(" to ")}. Anything risky still lands in the approval queue before execution.
-          </p>
-        </div>
-        <button className="button" type="button" onClick={() => submit()} disabled={busy || !message.trim()}>
-          <Play size={16} />
-          Start mission
-        </button>
-      </div>
-    </MotionPanel>
-  );
-}
-
-function WorkstreamPanel({
-  workItems,
-  actions,
-  selectedWorkId,
-  onSelectWork,
-  onSelectAction,
-}: {
-  workItems: WorkItem[];
-  actions: ActionRecord[];
-  selectedWorkId: string;
-  onSelectWork: (workItem: WorkItem) => void;
-  onSelectAction: (action: ActionRecord) => void;
-}) {
-  const recentActions = useMemo(
-    () => actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()).slice(0, 4),
-    [actions],
-  );
-  const items = workItems.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-  return (
-    <MotionPanel className="panel workstream-panel" delay={0.08}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Live work</span>
-          <h2>Current running items and stages</h2>
-        </div>
-        <Radio size={19} />
-      </div>
-
-      {items.length === 0 ? (
-        <div className="empty-state compact">
-          Send a prompt to start a visible work item. Requests created from this browser appear here with real worker output and audit-backed stages.
-        </div>
-      ) : (
-        <div className="work-list">
-          <AnimatePresence initial={false}>
-            {items.map((item) => (
-            <motion.button
-              className={`work-card ${item.status} ${selectedWorkId === item.id ? "selected" : ""}`}
-              type="button"
-              key={item.id}
-              onClick={() => onSelectWork(item)}
-              variants={itemMotion}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              layout
-            >
-              <div className="work-card-head">
-                <span className={`status-pill ${item.status}`}>{item.status}</span>
-                <span>{formatTime(item.created_at)}</span>
-              </div>
-              <strong>{item.prompt}</strong>
-              <StageTrack stages={deriveRequestStages(item)} />
-              {item.request_id && <span className="mono-link">request {shortId(item.request_id)}</span>}
-            </motion.button>
-          ))}
-          </AnimatePresence>
-        </div>
-      )}
-
-      {recentActions.length > 0 && (
-        <div className="related-actions">
-          <div className="mini-heading">
-            <ClipboardList size={15} />
-            <span>Recent action items</span>
-          </div>
-          {recentActions.map((action) => (
-            <motion.button className="mini-action" type="button" key={action.action_id} onClick={() => onSelectAction(action)} whileHover={{ x: 4 }}>
-              <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
-              <strong>{actionVerb(action.action_type)}</strong>
-              <span>{shortId(action.action_id)}</span>
-            </motion.button>
-          ))}
-        </div>
-      )}
-    </MotionPanel>
-  );
-}
-
-function StageTrack({ stages }: { stages: Stage[] }) {
-  const reduceMotion = useReducedMotion();
-  return (
-    <div className="stage-track">
-      {stages.map((stage) => (
-        <motion.div
-          className={`stage-dot ${stage.state}`}
-          key={stage.key}
-          title={`${stage.label}: ${stage.detail}`}
-          layout
-          whileHover={reduceMotion ? undefined : { y: -2 }}
-          transition={{ duration: 0.24 }}
-        >
-          <StageDot state={stage.state} />
-          <span>{stage.label}</span>
-        </motion.div>
-      ))}
-    </div>
-  );
-}
-
-function ChatPanel({ messages }: { messages: ChatMessage[] }) {
-  return (
-    <MotionPanel className="panel chat-panel" delay={0.12}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Conversation</span>
-          <h2>Manager replies</h2>
-        </div>
-        <MessageSquareText size={19} />
-      </div>
-      <div className="chat-thread" aria-live="polite">
-        <AnimatePresence initial={false}>
-        {messages.map((item) => (
-          <motion.article className={`chat-message ${item.role}`} key={item.id} variants={itemMotion} initial="hidden" animate="visible" exit="exit">
-            <div className="chat-bubble">
-              <p>{item.content}</p>
-              {item.request_id && <span className="chat-request">request {shortId(item.request_id)}</span>}
-            </div>
-            {item.workers && (
-              <div className="chat-workers">
-                {item.workers.map((worker) => (
-                  <div key={`${item.id}-${worker.agent}`}>
-                    <strong>{worker.agent}</strong>
-                    <span>{worker.content}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </motion.article>
-        ))}
-        </AnimatePresence>
-      </div>
-    </MotionPanel>
-  );
-}
-
-function ActionComposer({
-  onSubmit,
-  busy,
-}: {
-  onSubmit: (form: ActionFormState) => void;
-  busy: boolean;
-}) {
-  const [form, setForm] = useState<ActionFormState>(actionPresets[0]);
-
-  return (
-    <MotionPanel className="panel action-composer" delay={0.16}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Create</span>
-          <h2>Add an action to the queue</h2>
-        </div>
-        <Plus size={19} />
-      </div>
-
-      <div className="preset-grid">
-        {actionPresets.map((preset) => (
-          <motion.button className="preset-card" type="button" key={preset.label} onClick={() => setForm(preset)} whileHover={{ y: -2 }}>
-            <strong>{preset.label}</strong>
-            <span>{preset.hint}</span>
-          </motion.button>
-        ))}
-      </div>
-
-      <div className="form-grid">
-        <label>
-          Action
-          <select value={form.action_type} onChange={(event) => setForm({ ...form, action_type: event.target.value as ActionType })}>
-            <option value="browser_read">browser_read</option>
-            <option value="browser_write">browser_write</option>
-            <option value="account_create">account_create</option>
-            <option value="message_send">message_send</option>
-          </select>
-        </label>
-        <label>
-          Risk
-          <select value={form.risk} onChange={(event) => setForm({ ...form, risk: event.target.value as ActionRisk })}>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-          </select>
-        </label>
-      </div>
-      <label>
-        Target
-        <input value={form.target} onChange={(event) => setForm({ ...form, target: event.target.value })} />
-      </label>
-      <label>
-        Description
-        <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows={3} />
-      </label>
-      <button
-        className="button primary"
-        type="button"
-        onClick={() => onSubmit(form)}
-        disabled={busy || !form.target.trim() || !form.description.trim()}
-      >
-        <Plus size={16} />
-        Add to queue
-      </button>
-    </MotionPanel>
-  );
-}
-
-function ActionQueue({
-  actions,
-  selectedActionId,
-  onRefresh,
-  onSelect,
-  onApprove,
-  onReject,
-  onExecute,
-  busyActionId,
-}: {
-  actions: ActionRecord[];
-  selectedActionId: string;
-  onRefresh: () => void;
-  onSelect: (action: ActionRecord) => void;
-  onApprove: (action: ActionRecord) => void;
-  onReject: (action: ActionRecord) => void;
-  onExecute: (action: ActionRecord) => void;
-  busyActionId: string;
-}) {
-  const [filter, setFilter] = useState<"needs_you" | "ready" | "all">("needs_you");
-  const filtered = useMemo(() => {
-    const sorted = actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
-    if (filter === "needs_you") {
-      return sorted.filter((action) => action.status === "proposed");
-    }
-    if (filter === "ready") {
-      return sorted.filter((action) => action.status === "approved");
-    }
-    return sorted;
-  }, [actions, filter]);
-
-  const counts = useMemo(() => countActions(actions), [actions]);
-
-  return (
-    <MotionPanel className="panel action-queue" delay={0.1}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Approvals</span>
-          <h2>Action queue</h2>
-        </div>
-        <button className="icon-button" type="button" onClick={onRefresh} aria-label="Refresh actions">
-          <RefreshCcw size={17} />
-        </button>
-      </div>
-
-      <div className="segmented">
-        <button className={filter === "needs_you" ? "active" : ""} type="button" onClick={() => setFilter("needs_you")}>
-          Needs you <span>{counts.proposed}</span>
-        </button>
-        <button className={filter === "ready" ? "active" : ""} type="button" onClick={() => setFilter("ready")}>
-          Ready <span>{counts.approved}</span>
-        </button>
-        <button className={filter === "all" ? "active" : ""} type="button" onClick={() => setFilter("all")}>
-          All <span>{actions.length}</span>
-        </button>
-      </div>
-
-      {filtered.length === 0 ? (
-        <div className="empty-state compact">No matching actions right now.</div>
-      ) : (
-        <div className="queue-list">
-          <AnimatePresence initial={false}>
-          {filtered.map((action) => (
-            <motion.article
-              className={`queue-card ${selectedActionId === action.action_id ? "selected" : ""}`}
-              key={action.action_id}
-              variants={itemMotion}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              layout
-            >
-              <button className="queue-main" type="button" onClick={() => onSelect(action)}>
-                <div>
-                  <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
-                  <strong>{actionVerb(action.action_type)}</strong>
-                </div>
-                <span className="mono-link">{shortId(action.action_id)}</span>
-              </button>
-              <p>{action.description}</p>
-              <span className="target-line">{action.target}</span>
-              <div className="queue-meta">
-                <span className={`status-pill ${action.risk}`}>risk {action.risk}</span>
-                <span>{action.decision.required_approval_level || "standard approval"}</span>
-              </div>
-              <div className="reason-box compact">{action.decision.reason}</div>
-              <div className="queue-buttons">
-                {action.status === "proposed" && (
-                  <>
-                    <button className="button small primary" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
-                      <Check size={15} />
-                      Approve
-                    </button>
-                    <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
-                      <X size={15} />
-                      Deny
-                    </button>
-                  </>
-                )}
-                {action.status === "approved" && (
-                  <button className="button small primary" type="button" onClick={() => onExecute(action)} disabled={busyActionId === action.action_id}>
-                    <Play size={15} />
-                    Execute
-                  </button>
-                )}
-                <button className="button small" type="button" onClick={() => onSelect(action)}>
-                  <Eye size={15} />
-                  Details
-                </button>
-              </div>
-            </motion.article>
-          ))}
-          </AnimatePresence>
-        </div>
-      )}
-    </MotionPanel>
-  );
-}
-
-function DetailsPanel({
-  action,
-  workItem,
-  onExecute,
-  busyActionId,
-}: {
-  action: ActionRecord | null;
-  workItem: WorkItem | null;
-  onExecute: (action: ActionRecord) => void;
-  busyActionId: string;
-}) {
-  if (action) {
-    const stages = deriveActionStages(action);
-    return (
-      <MotionPanel className="panel details-panel" delay={0.14}>
-        <div className="panel-header">
-          <div>
-            <span className="eyebrow">Selected</span>
-            <h2>{`${actionVerb(action.action_type)} ${shortId(action.action_id)}`}</h2>
-          </div>
-          <ClipboardList size={19} />
-        </div>
-        <StageTrack stages={stages} />
-        <div className="detail-grid">
-          <div>
-            <span>Status</span>
-            <strong>{action.status}</strong>
-          </div>
-          <div>
-            <span>Risk</span>
-            <strong>{action.risk}</strong>
-          </div>
-          <div>
-            <span>Request id</span>
-            <strong>{action.request_id}</strong>
-          </div>
-          <div>
-            <span>Updated</span>
-            <strong>{formatDate(action.updated_at)}</strong>
-          </div>
-        </div>
-        <div className="reason-box">{action.decision.reason}</div>
-        {action.status === "approved" && (
-          <button className="button primary" type="button" onClick={() => onExecute(action)} disabled={busyActionId === action.action_id}>
-            <Play size={16} />
-            Execute approved action
-          </button>
-        )}
-        {action.result && (
-          <div className="result-box">
-            <strong>Execution result</strong>
-            <pre>{JSON.stringify(action.result, null, 2)}</pre>
-          </div>
-        )}
-        <pre>{JSON.stringify(safeActionDetails(action), null, 2)}</pre>
-      </MotionPanel>
-    );
-  }
-
-  if (workItem) {
-    return (
-      <MotionPanel className="panel details-panel" delay={0.14}>
-        <div className="panel-header">
-          <div>
-            <span className="eyebrow">Selected</span>
-            <h2>{workItem.request_id ? `Request ${shortId(workItem.request_id)}` : "Running request"}</h2>
-          </div>
-          <FileText size={19} />
-        </div>
-        <StageTrack stages={deriveRequestStages(workItem)} />
-        <div className="detail-grid">
-          <div>
-            <span>Status</span>
-            <strong>{workItem.status}</strong>
-          </div>
-          <div>
-            <span>Started</span>
-            <strong>{formatDate(workItem.created_at)}</strong>
-          </div>
-        </div>
-        <div className="reason-box">{workItem.final_response || workItem.error || "The manager is still working on this request."}</div>
-        {workItem.workers.length > 0 && (
-          <div className="worker-stack">
-            {workItem.workers.map((worker) => (
-              <div key={`${workItem.id}-${worker.agent}`}>
-                <strong>{worker.agent}</strong>
-                <p>{worker.content}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </MotionPanel>
-    );
-  }
-
-  return (
-    <MotionPanel className="panel details-panel" delay={0.14}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Selected</span>
-          <h2>Nothing selected</h2>
-        </div>
-        <Eye size={19} />
-      </div>
-      <div className="empty-state compact">Click a request or action to see stages, audit context, policy reason, and execution output.</div>
-    </MotionPanel>
-  );
-}
-
-function AuditViewer({
-  auditRequestId,
-  setAuditRequestId,
-  auditRecords,
-  auditJson,
-  onLoad,
-}: {
-  auditRequestId: string;
-  setAuditRequestId: (value: string) => void;
-  auditRecords: AuditRecord[];
-  auditJson: string;
-  onLoad: () => void;
-}) {
-  const [selectedAuditIndex, setSelectedAuditIndex] = useState(0);
-  const selectedAudit = auditRecords[selectedAuditIndex] || auditRecords[0] || null;
-
-  return (
-    <MotionPanel className="panel audit-panel" delay={0.18}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Audit</span>
-          <h2>Request timeline</h2>
-        </div>
-        <Search size={19} />
-      </div>
-      <div className="audit-search">
-        <input value={auditRequestId} onChange={(event) => setAuditRequestId(event.target.value)} placeholder="Paste request_id" aria-label="Audit request id" />
-        <button className="button primary" type="button" onClick={onLoad} disabled={!auditRequestId.trim()}>
-          Load
-        </button>
-      </div>
-      {auditRecords.length > 0 && (
-        <div className="timeline">
-          <AnimatePresence initial={false}>
-          {auditRecords.map((record, index) => (
-            <motion.button
-              className={`timeline-row ${selectedAuditIndex === index ? "selected" : ""}`}
-              type="button"
-              key={`${record.timestamp}-${index}`}
-              onClick={() => setSelectedAuditIndex(index)}
-              variants={itemMotion}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              layout
-            >
-              <Dot state={record.allowed ? "ok" : "error"} />
-              <div>
-                <strong>{record.event_type}</strong>
-                <span>
-                  {record.from_agent} to {record.to_agent}
-                </span>
-                <p>{record.reason}</p>
-              </div>
-            </motion.button>
-          ))}
-          </AnimatePresence>
-        </div>
-      )}
-      {selectedAudit && (
-        <div className="evidence-card">
-          <span className="eyebrow">Evidence</span>
-          <strong>{selectedAudit.event_type}</strong>
-          <p>{selectedAudit.message_summary || selectedAudit.reason}</p>
-          <div className="evidence-grid">
-            <span>from {selectedAudit.from_agent}</span>
-            <span>to {selectedAudit.to_agent}</span>
-            <span>{selectedAudit.allowed ? "allowed" : "blocked"}</span>
-            <span>{formatTime(selectedAudit.timestamp)}</span>
-          </div>
-        </div>
-      )}
-      <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
-    </MotionPanel>
-  );
-}
-
-function AgentFlowVisual({
-  active,
-  agents,
-  selectedAgentName,
-  onSelectAgent,
-}: {
-  active: boolean;
-  agents: AgentInfo[];
-  selectedAgentName: string;
-  onSelectAgent: (agentName: string) => void;
-}) {
-  return (
-    <div className={`agent-flow-visual ${active ? "active" : ""}`}>
-      <svg viewBox="0 0 420 190" role="img" aria-label="Agent routing map">
-        <defs>
-          <linearGradient id="agentRouteGradient" x1="0" x2="1" y1="0" y2="0">
-            <stop offset="0%" stopColor="#2563eb" />
-            <stop offset="52%" stopColor="#0f766e" />
-            <stop offset="100%" stopColor="#6d28d9" />
-          </linearGradient>
-        </defs>
-        <path className="flow-path base" d="M48 96 C112 28 174 28 214 92 C246 144 306 154 374 88" />
-        <path className="flow-path base secondary" d="M48 96 C116 160 184 160 214 98 C246 42 310 42 374 88" />
-        <path className="flow-path energy" d="M48 96 C112 28 174 28 214 92 C246 144 306 154 374 88" />
-        <path className="flow-path energy secondary" d="M48 96 C116 160 184 160 214 98 C246 42 310 42 374 88" />
-      </svg>
-      {agents.map((agent) => (
-        <button
-          className={`flow-node ${agent.nodeClass} ${selectedAgentName === agent.name ? "selected" : ""}`}
-          type="button"
-          key={agent.name}
-          onClick={() => onSelectAgent(agent.name)}
-        >
-          {agent.icon}
-          <span>{agent.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function AgentMapPanel({ system, motionActive = false }: { system: SystemState; motionActive?: boolean }) {
-  const [selectedAgentName, setSelectedAgentName] = useState("executive_manager");
-  const agents: AgentInfo[] = [
-    {
-      icon: <ShieldCheck size={16} />,
-      name: "org-control",
-      label: "Gate",
-      nodeClass: "input",
-      detail: "Policy, audit, and execution gate.",
-      current: system.health === "ok" ? "Accepting local requests through the trusted proxy." : "Needs a health check before you rely on it.",
-      next: "Keeps every interface behind policy and audit.",
-      state: system.health === "ok" ? "ok" : system.health,
-    },
-    {
-      icon: <Bot size={16} />,
-      name: "executive_manager",
-      label: "Manager",
-      nodeClass: "manager",
-      detail: "Routes prompts to workers.",
-      current: "Reads your mission and picks the next worker.",
-      next: "Returns a final answer after worker summaries arrive.",
-      state: "ok" as const,
-    },
-    {
-      icon: <Search size={16} />,
-      name: "research_worker",
-      label: "Research",
-      nodeClass: "research",
-      detail: "Checks facts and constraints.",
-      current: "Looks for relevant constraints and context.",
-      next: "Hands findings back to the manager.",
-      state: "ok" as const,
-    },
-    {
-      icon: <ClipboardList size={16} />,
-      name: "planning_worker",
-      label: "Planning",
-      nodeClass: "planning",
-      detail: "Turns output into steps.",
-      current: "Turns the request into ordered next steps.",
-      next: "Flags anything that belongs in the approval queue.",
-      state: "ok" as const,
-    },
-    {
-      icon: <FileText size={16} />,
-      name: "audit_log",
+      key: "audit",
       label: "Audit",
-      nodeClass: "audit",
-      detail: "Records evidence for every request.",
-      current: "Keeps request events readable from the timeline.",
-      next: "Lets you verify what happened after a mission.",
-      state: "ok" as const,
+      state: executed || blocked ? "complete" : "waiting",
+      detail: "Audit logs every state change for review.",
     },
   ];
-  const selectedAgent = agents.find((agent) => agent.name === selectedAgentName) || agents[0];
-
-  return (
-    <MotionPanel className="panel agent-map" delay={0.08}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Agents</span>
-          <h2>Who does what</h2>
-        </div>
-        <Bot size={19} />
-      </div>
-      <AgentFlowVisual
-        active={system.health === "ok" && motionActive}
-        agents={agents}
-        selectedAgentName={selectedAgentName}
-        onSelectAgent={setSelectedAgentName}
-      />
-      <div className="agent-spotlight">
-        <span className={`status-pill ${selectedAgent.state}`}>{selectedAgent.label}</span>
-        <strong>{selectedAgent.current}</strong>
-        <p>{selectedAgent.next}</p>
-      </div>
-      <div className="agent-list">
-        {agents.map((agent, index) => (
-          <motion.button
-            className={`agent-row ${selectedAgentName === agent.name ? "selected" : ""}`}
-            type="button"
-            key={agent.name}
-            onClick={() => setSelectedAgentName(agent.name)}
-            variants={itemMotion}
-            initial="hidden"
-            animate="visible"
-            transition={{ delay: 0.08 + index * 0.04 }}
-          >
-            <span className="agent-icon">{agent.icon}</span>
-            <div>
-              <strong>{agent.name}</strong>
-              <p>{agent.detail}</p>
-            </div>
-            <Dot state={agent.state} />
-          </motion.button>
-        ))}
-      </div>
-    </MotionPanel>
-  );
 }
 
-function RepairPanel({
-  hasError,
-  onAsk,
-}: {
-  hasError: boolean;
-  onAsk: (message: string) => void;
-}) {
-  return (
-    <MotionPanel className={`panel repair-panel ${hasError ? "attention" : ""}`} delay={0.12}>
-      <div className="panel-header">
-        <div>
-          <span className="eyebrow">Recovery</span>
-          <h2>{hasError ? "Fix path ready" : "Self-check route"}</h2>
-        </div>
-        <Wrench size={19} />
-      </div>
-      <p>
-        {hasError
-          ? "The UI can ask the manager to diagnose the problem. Actual repair actions still go through the queue."
-          : "Use this when something feels off. It creates a normal audited request."}
-      </p>
-      <button className="button" type="button" onClick={() => onAsk("Check system readiness and propose the safest repair path.")}>
-        <Zap size={16} />
-        Diagnose
-      </button>
-      <div className="command-stack">
-        <code>docker compose ps</code>
-        <code>docker compose up -d --build</code>
-      </div>
-    </MotionPanel>
-  );
-}
-
-function deriveOutcomes(workItems: WorkItem[], actions: ActionRecord[]): OutcomeRecord[] {
+function deriveOutcomes(
+  workItems: WorkItem[],
+  actions: ActionRecord[]
+): OutcomeRecord[] {
   const requestOutcomes = workItems
     .filter((item) => item.status !== "running")
     .map((item) => ({
       id: item.id,
       kind: "request" as const,
       title: item.prompt,
-      summary: summarizeText(item.final_response || item.error || "No final response yet."),
+      summary: summarizeText(
+        item.final_response || item.error || "No final response yet."
+      ),
       status: item.status,
       timestamp: item.created_at,
       request_id: item.request_id,
-      detail: item.final_response || item.error || "This request has not produced a final result.",
+      detail:
+        item.final_response ||
+        item.error ||
+        "This request has not produced a final result.",
       workItem: item,
     }));
 
   const actionOutcomes = actions
-    .filter((action) => action.status === "executed" || action.status === "approved" || action.status === "rejected" || action.status === "blocked")
+    .filter((action) =>
+      ["executed", "approved", "rejected", "blocked"].includes(action.status)
+    )
     .map((action) => {
       const resultText = formatActionResult(action.result);
       const detail = resultText || action.decision.reason;
       return {
         id: action.action_id,
         kind: "action" as const,
-        title: `${actionVerb(action.action_type)} ${shortId(action.action_id)}`,
+        title: `${actionVerb(action.action_type)} ${shortId(
+          action.action_id
+        )}`,
         summary: summarizeText(detail),
         status: action.status,
         timestamp: action.updated_at,
@@ -1461,51 +664,574 @@ function deriveOutcomes(workItems: WorkItem[], actions: ActionRecord[]): Outcome
     });
 
   return [...requestOutcomes, ...actionOutcomes]
-    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .sort(
+      (a, b) =>
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    )
     .slice(0, 16);
 }
 
-function SimpleChatPanel({
-  messages,
-  busy,
-  onSubmit,
+function stageProgress(stages: Stage[]): number {
+  if (stages.length === 0) return 0;
+  const completed = stages.filter((s) => s.state === "complete").length;
+  const active = stages.filter((s) => s.state === "active").length;
+  return Math.min(1, (completed + active * 0.5) / stages.length);
+}
+
+/* ----------------------------- atoms ----------------------------- */
+
+function StatusDot({ state }: { state: ConnState | "warn" }) {
+  return <span className={`dot ${state}`} aria-label={state} />;
+}
+
+function Pill({
+  tone = "default",
+  children,
+  live,
 }: {
-  messages: ChatMessage[];
-  busy: boolean;
-  onSubmit: (message: string) => void;
+  tone?: "default" | "ok" | "warn" | "err" | "accent" | "attention";
+  children: React.ReactNode;
+  live?: boolean;
 }) {
-  const [message, setMessage] = useState("");
-  const visibleMessages = messages.slice(-8);
-  const quickPrompts = [
-    "Run a simple smoke test",
-    "What is happening right now?",
-    "Summarize recent outcomes",
-    "What should I pay attention to next?",
+  return (
+    <span className={`pill ${tone === "default" ? "" : tone} ${live ? "live" : ""}`}>
+      {!live && tone !== "default" && <span className="dot" />}
+      {children}
+    </span>
+  );
+}
+
+function StageIcon({ state }: { state: StageState }) {
+  if (state === "complete") return <CheckCircle2 size={14} />;
+  if (state === "blocked") return <AlertTriangle size={14} />;
+  if (state === "active") return <Radio size={14} />;
+  return <Clock3 size={14} />;
+}
+
+function StageTrack({ stages }: { stages: Stage[] }) {
+  return (
+    <div className="stage-track">
+      {stages.map((stage) => (
+        <div
+          key={stage.key}
+          className={`stage-cell ${stage.state}`}
+          title={`${stage.label}: ${stage.detail}`}
+        >
+          <span className="stage-icon">
+            <StageIcon state={stage.state} />
+          </span>
+          <span>{stage.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------- top-level panels ------------------------- */
+
+function Brand({ active }: { active: boolean }) {
+  return (
+    <div className="brand">
+      <div className="brand-mark" aria-hidden="true">
+        <Hexagon size={20} strokeWidth={1.6} />
+      </div>
+      <div className="brand-text">
+        <span className="brand-title">Hermes Control</span>
+        <span className="brand-subtitle">
+          Agent Org · {active ? "active" : "standby"}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function TopBar({
+  system,
+  actionCounts,
+  activeWorkCount,
+  busy,
+  attention,
+  onRefresh,
+  onToggleTools,
+  onFocusComposer,
+}: {
+  system: SystemState;
+  actionCounts: Record<ActionStatus, number>;
+  activeWorkCount: number;
+  busy: boolean;
+  attention: boolean;
+  onRefresh: () => void;
+  onToggleTools: () => void;
+  onFocusComposer: () => void;
+}) {
+  const systemOk = system.health === "ok" && system.models === "ok";
+  const tone = systemOk ? "ok" : system.health === "error" ? "err" : "warn";
+  const toneLabel = systemOk ? "Operational" : system.health === "error" ? "Offline" : "Checking";
+
+  return (
+    <header className="topbar">
+      <Brand active={busy || attention} />
+      <div className="topbar-status">
+        <Pill tone={tone}>
+          <ShieldCheck size={12} />
+          {toneLabel}
+        </Pill>
+        <Pill tone={system.models === "ok" ? "accent" : "warn"}>
+          <Cpu size={12} />
+          {system.modelIds.length} models
+        </Pill>
+        <Pill tone={actionCounts.proposed > 0 ? "attention" : "default"}>
+          <ListChecks size={12} />
+          {actionCounts.proposed} needs you
+        </Pill>
+        <Pill tone={activeWorkCount > 0 ? "accent" : "default"} live={activeWorkCount > 0}>
+          <Activity size={12} />
+          {activeWorkCount} running
+        </Pill>
+      </div>
+      <div className="topbar-actions">
+        <button className="button ghost" type="button" onClick={onFocusComposer} title="Focus composer">
+          <MessageSquareText size={14} />
+          Ask <span className="kbd">⌘K</span>
+        </button>
+        <button
+          className="button ghost"
+          type="button"
+          onClick={onRefresh}
+          disabled={busy}
+          title="Refresh telemetry"
+        >
+          <RefreshCcw size={14} />
+          Refresh
+        </button>
+        <button className="button" type="button" onClick={onToggleTools}>
+          <Settings size={14} />
+          Tools
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function SystemTelemetry({
+  system,
+  actionCounts,
+  activeWorkCount,
+  busy,
+}: {
+  system: SystemState;
+  actionCounts: Record<ActionStatus, number>;
+  activeWorkCount: number;
+  busy: boolean;
+}) {
+  const systemOk = system.health === "ok" && system.models === "ok";
+  const tiles = [
+    {
+      tone: systemOk ? "ok" : system.health === "error" ? "err" : "warn",
+      icon: <Activity size={16} />,
+      label: systemOk ? "System ready" : "Needs attention",
+      detail: system.healthText,
+      spark: true,
+    },
+    {
+      tone: system.models === "ok" ? "accent" : "warn",
+      icon: <Cpu size={16} />,
+      label: `${system.modelIds.length || 0} model${system.modelIds.length === 1 ? "" : "s"}`,
+      detail: system.modelsText,
+      spark: true,
+    },
+    {
+      tone: actionCounts.proposed > 0 ? "warn" : "ok",
+      icon: <ListChecks size={16} />,
+      label: `${actionCounts.proposed} awaiting decision`,
+      detail: `${actionCounts.approved} ready · ${actionCounts.executed} executed`,
+      spark: false,
+    },
+    {
+      tone: activeWorkCount > 0 ? "accent" : "ok",
+      icon: <Radio size={16} />,
+      label: `${activeWorkCount} live request${activeWorkCount === 1 ? "" : "s"}`,
+      detail: system.lastCheckedAt
+        ? `Checked ${relativeTime(system.lastCheckedAt)}`
+        : "Not yet checked",
+      spark: false,
+    },
   ];
 
-  function submit() {
-    const next = message.trim();
-    if (!next || busy) {
-      return;
-    }
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Telemetry</span>
+          <h2>Local stack health</h2>
+        </div>
+        <Activity size={16} />
+      </div>
+      <div className="telemetry-stack">
+        {tiles.map((tile, idx) => (
+          <div key={idx} className={`telemetry-tile ${tile.tone}`}>
+            <span className="telemetry-icon">{tile.icon}</span>
+            <div className="telemetry-body">
+              <strong>{tile.label}</strong>
+              <p>{tile.detail}</p>
+            </div>
+            {tile.spark && (
+              <span className="telemetry-spark" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AgentMap({
+  busy,
+  selectedAgent,
+  onSelect,
+}: {
+  busy: boolean;
+  selectedAgent: string;
+  onSelect: (key: string) => void;
+}) {
+  const selected =
+    AGENT_NODES.find((n) => n.key === selectedAgent) || AGENT_NODES[0];
+
+  return (
+    <section className="panel agent-map-panel">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Topology</span>
+          <h2>Agent routing</h2>
+        </div>
+        <Bot size={16} />
+      </div>
+
+      <div className="agent-canvas" role="img" aria-label="Agent routing map">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="agent-flow" x1="0" x2="1" y1="0" y2="0">
+              <stop offset="0%" stopColor="#38e1ff" />
+              <stop offset="50%" stopColor="#2cf0c4" />
+              <stop offset="100%" stopColor="#b58bff" />
+            </linearGradient>
+          </defs>
+          {AGENT_LINKS.map((link, idx) => {
+            const a = AGENT_NODES.find((n) => n.key === link.from);
+            const b = AGENT_NODES.find((n) => n.key === link.to);
+            if (!a || !b) return null;
+            return (
+              <g key={`${link.from}-${link.to}-${idx}`}>
+                <path
+                  className="agent-link"
+                  d={`M${a.x} ${a.y} Q ${(a.x + b.x) / 2} ${
+                    (a.y + b.y) / 2 + (idx % 2 === 0 ? -12 : 8)
+                  } ${b.x} ${b.y}`}
+                />
+                <path
+                  className={`agent-link live delay-${link.delay % 4}`}
+                  d={`M${a.x} ${a.y} Q ${(a.x + b.x) / 2} ${
+                    (a.y + b.y) / 2 + (idx % 2 === 0 ? -12 : 8)
+                  } ${b.x} ${b.y}`}
+                />
+              </g>
+            );
+          })}
+        </svg>
+        {AGENT_NODES.map((node) => (
+          <button
+            key={node.key}
+            type="button"
+            onClick={() => onSelect(node.key)}
+            className={`agent-node ${node.role} ${
+              selectedAgent === node.key ? "selected" : ""
+            }`}
+            style={{ left: `${node.x}%`, top: `${node.y}%` }}
+            title={node.detail}
+          >
+            <span className="ring">{node.icon}</span>
+            <label>{node.label}</label>
+          </button>
+        ))}
+      </div>
+
+      <div className="agent-spotlight">
+        <span className="eyebrow">{selected.name}</span>
+        <strong>{selected.label}</strong>
+        <p>{selected.detail}</p>
+      </div>
+    </section>
+  );
+}
+
+function Missions({
+  onPick,
+  busy,
+}: {
+  onPick: (prompt: string) => void;
+  busy: boolean;
+}) {
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Quick missions</span>
+          <h2>One-tap prompts</h2>
+        </div>
+        <Sparkles size={16} />
+      </div>
+      <div className="missions-grid">
+        {MISSIONS.map((mission) => (
+          <button
+            key={mission.id}
+            type="button"
+            className="mission-row"
+            onClick={() => onPick(mission.prompt)}
+            disabled={busy}
+          >
+            <span className="icon">{mission.icon}</span>
+            <div className="body">
+              <strong>{mission.label}</strong>
+              <span>{mission.hint}</span>
+            </div>
+            <ArrowRight className="arrow" size={14} />
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+const Composer = React.forwardRef<
+  HTMLTextAreaElement,
+  {
+    busy: boolean;
+    onSubmit: (text: string) => void;
+    modifiers: string[];
+    onToggleModifier: (mod: string) => void;
+  }
+>(function Composer({ busy, onSubmit, modifiers, onToggleModifier }, ref) {
+  const [text, setText] = useState(
+    "Run a simple smoke test and tell me what happened."
+  );
+  const [focused, setFocused] = useState(false);
+
+  function composed(value = text) {
+    const base = value.trim();
+    const mods =
+      modifiers.length > 0
+        ? ` Operator preferences: ${modifiers.join(", ")}.`
+        : "";
+    return `${base}${mods}`;
+  }
+
+  function send(value = text) {
+    const next = composed(value);
+    if (!next || busy) return;
     onSubmit(next);
-    setMessage("");
+    setText("");
   }
 
   return (
-    <MotionPanel className="simple-chat-panel" delay={0.04}>
-      <div className="simple-chat-thread" aria-live="polite">
+    <section className={`composer-panel ${busy ? "busy" : ""}`}>
+      <div className="composer-glow" aria-hidden="true" />
+      <div className="composer-head">
+        <div className="composer-title">
+          <span className="eyebrow">Operator console</span>
+          <h2>Talk to Hermes</h2>
+          <p>
+            Type a mission. Hermes routes through the gateway, runs the manager and
+            workers, and only stops you when a decision actually needs human input.
+          </p>
+        </div>
+        <Pill tone={busy ? "accent" : "default"} live={busy}>
+          {busy ? "Working" : "Standby"}
+        </Pill>
+      </div>
+
+      <div className="composer-body">
+        <div className={`composer-input ${focused ? "focused" : ""}`}>
+          <textarea
+            ref={ref}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            placeholder="Ask Hermes anything. Example: triage the approval queue and tell me what is risky."
+            rows={3}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                (event.metaKey || event.ctrlKey)
+              ) {
+                event.preventDefault();
+                send();
+              }
+            }}
+            aria-label="Ask Hermes"
+          />
+          <div className="composer-toolbar">
+            <div className="composer-modifiers" aria-label="Preferences">
+              {MODIFIERS.map((mod) => (
+                <button
+                  key={mod}
+                  type="button"
+                  className={`modifier-chip ${modifiers.includes(mod) ? "selected" : ""}`}
+                  onClick={() => onToggleModifier(mod)}
+                  disabled={busy}
+                >
+                  <Sparkles size={11} />
+                  {mod}
+                </button>
+              ))}
+            </div>
+            <div className="composer-send">
+              <span className="composer-hint">
+                <span className="kbd">⌘</span>
+                <span className="kbd">↵</span>
+                to send
+              </span>
+              <button
+                className="button primary"
+                type="button"
+                onClick={() => send()}
+                disabled={busy || !text.trim()}
+              >
+                <Send size={14} />
+                {busy ? "Working" : "Send"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="quick-prompts" aria-label="Quick prompts">
+          {QUICK_PROMPTS.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={() => send(prompt)}
+              disabled={busy}
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+});
+
+function LiveStage({
+  workItem,
+  busy,
+}: {
+  workItem: WorkItem | null;
+  busy: boolean;
+}) {
+  if (!workItem) {
+    return (
+      <section className="panel live-stage-panel">
+        <div className="panel-header">
+          <div>
+            <span className="eyebrow">Live progress</span>
+            <h2>Nothing in flight</h2>
+          </div>
+          <Radio size={16} />
+        </div>
+        <div className="empty-state compact">
+          Send a mission above to see the gateway, manager, workers, and audit
+          steps light up in real time.
+        </div>
+      </section>
+    );
+  }
+
+  const stages = deriveRequestStages(workItem);
+  const progress = stageProgress(stages);
+  const isError = workItem.status === "error";
+  const isActive = workItem.status === "running" || busy;
+
+  return (
+    <section className={`panel live-stage-panel ${isActive ? "active" : ""}`}>
+      <div className="live-progress-head">
+        <div>
+          <span className="eyebrow">Live progress</span>
+          <h2>{summarizeText(workItem.prompt, 90)}</h2>
+          <p>
+            {workItem.request_id
+              ? `Request ${shortId(workItem.request_id)}`
+              : "Awaiting gateway acknowledgement"}
+            {workItem.manager ? ` · routed by ${workItem.manager}` : ""}
+          </p>
+        </div>
+        <Pill
+          tone={
+            isError ? "err" : workItem.status === "complete" ? "ok" : "accent"
+          }
+          live={isActive}
+        >
+          {workItem.status}
+        </Pill>
+      </div>
+      <div className="progress-rail">
+        <div
+          className={`progress-fill ${isError ? "error" : ""}`}
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      </div>
+      <StageTrack stages={stages} />
+    </section>
+  );
+}
+
+function ConversationFeed({ messages }: { messages: ChatMessage[] }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [messages.length]);
+
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">Conversation</span>
+          <h2>Manager replies</h2>
+        </div>
+        <MessageSquareText size={16} />
+      </div>
+      <div className="chat-feed" ref={ref} aria-live="polite">
         <AnimatePresence initial={false}>
-          {visibleMessages.map((item) => (
-            <motion.article className={`simple-message ${item.role}`} key={item.id} variants={itemMotion} initial="hidden" animate="visible" exit="exit">
-              <div className="simple-bubble">
-                <p>{item.content}</p>
-                {item.request_id && <span>request {shortId(item.request_id)}</span>}
+          {messages.slice(-12).map((message) => (
+            <motion.article
+              key={message.id}
+              className={`chat-message ${message.role}`}
+              variants={itemMotion}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+            >
+              <div className="chat-bubble">
+                <p>{message.content}</p>
+                {message.request_id && (
+                  <span className="meta">
+                    request {shortId(message.request_id)}
+                  </span>
+                )}
               </div>
-              {item.workers && (
-                <div className="simple-worker-strip">
-                  {item.workers.map((worker) => (
-                    <span key={`${item.id}-${worker.agent}`}>{worker.agent.replace("_", " ")}</span>
+              {message.workers && message.workers.length > 0 && (
+                <div className="worker-strip">
+                  {message.workers.map((worker) => (
+                    <span key={`${message.id}-${worker.agent}`}>
+                      <Bot size={11} />
+                      {worker.agent.replace("_", " ")}
+                    </span>
                   ))}
                 </div>
               )}
@@ -1513,318 +1239,646 @@ function SimpleChatPanel({
           ))}
         </AnimatePresence>
       </div>
-      <div className="simple-quick-prompts" aria-label="Quick prompts">
-        {quickPrompts.map((prompt) => (
-          <button type="button" key={prompt} onClick={() => onSubmit(prompt)} disabled={busy}>
-            {prompt}
-          </button>
-        ))}
-      </div>
-      <div className="simple-input-card">
-        <textarea
-          value={message}
-          onChange={(event) => setMessage(event.target.value)}
-          placeholder="Ask anything. Example: what should I pay attention to right now?"
-          rows={4}
-          aria-label="Ask Agent Org"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              submit();
-            }
-          }}
-        />
-        <button className="button primary simple-send" type="button" onClick={submit} disabled={busy || !message.trim()}>
-          <Send size={18} />
-          {busy ? "Working" : "Ask"}
-        </button>
-      </div>
-    </MotionPanel>
+    </section>
   );
 }
 
-function NowPanel({
-  workItems,
-  selectedWorkId,
+function ApprovalsPanel({
   actions,
+  selectedActionId,
   busyActionId,
-  onSelectWork,
-  onSelectAction,
+  filter,
+  onChangeFilter,
+  onRefresh,
+  onSelect,
   onApprove,
   onReject,
-  onSteer,
+  onExecute,
 }: {
-  workItems: WorkItem[];
-  selectedWorkId: string;
   actions: ActionRecord[];
+  selectedActionId: string;
   busyActionId: string;
-  onSelectWork: (workItem: WorkItem) => void;
-  onSelectAction: (action: ActionRecord) => void;
+  filter: "needs_you" | "ready" | "all";
+  onChangeFilter: (next: "needs_you" | "ready" | "all") => void;
+  onRefresh: () => void;
+  onSelect: (action: ActionRecord) => void;
   onApprove: (action: ActionRecord) => void;
   onReject: (action: ActionRecord) => void;
-  onSteer: (message: string) => void;
+  onExecute: (action: ActionRecord) => void;
 }) {
-  const [steerText, setSteerText] = useState("");
-  const running = workItems.filter((item) => item.status === "running");
-  const recent = workItems.slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  const selected = recent.find((item) => item.id === selectedWorkId) || running[0] || recent[0] || null;
-  const proposed = actions.filter((action) => action.status === "proposed").slice(0, 3);
-
-  function steer() {
-    const next = steerText.trim();
-    if (!next) {
-      return;
-    }
-    const context = selected?.request_id ? `Follow up on request ${selected.request_id}: ${next}` : next;
-    onSteer(context);
-    setSteerText("");
-  }
+  const counts = useMemo(() => countActions(actions), [actions]);
+  const filtered = useMemo(() => {
+    const sorted = actions
+      .slice()
+      .sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+      );
+    if (filter === "needs_you")
+      return sorted.filter((a) => a.status === "proposed");
+    if (filter === "ready") return sorted.filter((a) => a.status === "approved");
+    return sorted;
+  }, [actions, filter]);
 
   return (
-    <MotionPanel className="simple-now-panel" delay={0.08}>
-      <div className="simple-panel-head">
+    <section
+      className={`panel approvals-panel ${counts.proposed > 0 ? "attention" : ""}`}
+    >
+      <div className="panel-header">
         <div>
-          <span className="eyebrow">Happening now</span>
-          <h2>{selected ? summarizeText(selected.prompt, 72) : "Nothing is running"}</h2>
+          <span className="eyebrow">Approvals</span>
+          <h2>Decisions waiting on you</h2>
         </div>
-        <span className={`status-pill ${selected?.status || "complete"}`}>{selected?.status || "idle"}</span>
+        <button
+          className="icon-button"
+          type="button"
+          onClick={onRefresh}
+          aria-label="Refresh actions"
+        >
+          <RefreshCcw size={14} />
+        </button>
       </div>
 
-      {selected ? (
-        <>
-          <StageTrack stages={deriveRequestStages(selected)} />
-          <div className="simple-steer">
-            <input
-              value={steerText}
-              onChange={(event) => setSteerText(event.target.value)}
-              placeholder="Steer or ask a follow-up about this work"
-              aria-label="Steer current work"
-            />
-            <button className="button" type="button" onClick={steer} disabled={!steerText.trim()}>
-              Steer
-            </button>
-          </div>
-        </>
+      <div className="approvals-counts">
+        <div className={counts.proposed > 0 ? "attention" : ""}>
+          <strong>{counts.proposed}</strong>
+          <span>Proposed</span>
+        </div>
+        <div>
+          <strong>{counts.approved}</strong>
+          <span>Approved</span>
+        </div>
+        <div>
+          <strong>{counts.executed}</strong>
+          <span>Executed</span>
+        </div>
+      </div>
+
+      <div className="segmented">
+        <button
+          className={filter === "needs_you" ? "active" : ""}
+          type="button"
+          onClick={() => onChangeFilter("needs_you")}
+        >
+          Needs you<span>{counts.proposed}</span>
+        </button>
+        <button
+          className={filter === "ready" ? "active" : ""}
+          type="button"
+          onClick={() => onChangeFilter("ready")}
+        >
+          Ready<span>{counts.approved}</span>
+        </button>
+        <button
+          className={filter === "all" ? "active" : ""}
+          type="button"
+          onClick={() => onChangeFilter("all")}
+        >
+          All<span>{actions.length}</span>
+        </button>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="empty-state compact">
+          {filter === "needs_you"
+            ? "Nothing is waiting on your decision."
+            : filter === "ready"
+            ? "No actions are queued to execute."
+            : "No actions yet. Use the action composer in Tools to add one."}
+        </div>
       ) : (
-        <div className="empty-state compact">Start with the chat box. I will show the work here as it happens.</div>
-      )}
-
-      {recent.length > 1 && (
-        <div className="simple-work-list">
-          {recent.slice(0, 4).map((item) => (
-            <button className={`simple-work-row ${selected?.id === item.id ? "selected" : ""}`} type="button" key={item.id} onClick={() => onSelectWork(item)}>
-              <span className={`status-pill ${item.status}`}>{item.status}</span>
-              <strong>{summarizeText(item.prompt, 82)}</strong>
-            </button>
-          ))}
+        <div className="approvals-list" style={{ display: "grid", gap: 8 }}>
+          <AnimatePresence initial={false}>
+            {filtered.map((action) => {
+              const isBusy = busyActionId === action.action_id;
+              const toneClass =
+                action.risk === "high"
+                  ? "high"
+                  : action.status === "proposed"
+                  ? "attention"
+                  : "";
+              return (
+                <motion.article
+                  key={action.action_id}
+                  className={`approval-card ${toneClass} ${
+                    selectedActionId === action.action_id ? "selected" : ""
+                  }`}
+                  variants={itemMotion}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  layout
+                >
+                  <div className="approval-head">
+                    <button
+                      type="button"
+                      className="title"
+                      onClick={() => onSelect(action)}
+                      style={{
+                        border: 0,
+                        background: "transparent",
+                        padding: 0,
+                        textAlign: "left",
+                        color: "inherit",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <strong>{actionVerb(action.action_type)}</strong>
+                      <span className="approval-target">{action.target}</span>
+                    </button>
+                    <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
+                      <span className={`status-pill ${action.status}`}>
+                        {queueLabel(action.status)}
+                      </span>
+                      <span className={`risk-badge ${action.risk}`}>
+                        {action.risk}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="approval-description">{action.description}</p>
+                  <div className="approval-meta">
+                    <span>{action.proposer}</span>
+                    <span className="sep" />
+                    <span>
+                      {action.decision.required_approval_level || "standard approval"}
+                    </span>
+                    <span className="sep" />
+                    <span className="mono">{shortId(action.action_id)}</span>
+                    <span className="sep" />
+                    <span>{relativeTime(action.updated_at)}</span>
+                  </div>
+                  <span className="approval-reason">{action.decision.reason}</span>
+                  <div className="approval-actions">
+                    {action.status === "proposed" && (
+                      <>
+                        <button
+                          type="button"
+                          className="button small primary"
+                          onClick={() => onApprove(action)}
+                          disabled={isBusy}
+                        >
+                          <Check size={13} />
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="button small danger"
+                          onClick={() => onReject(action)}
+                          disabled={isBusy}
+                        >
+                          <X size={13} />
+                          Deny
+                        </button>
+                      </>
+                    )}
+                    {action.status === "approved" && (
+                      <button
+                        type="button"
+                        className="button small ok"
+                        onClick={() => onExecute(action)}
+                        disabled={isBusy}
+                      >
+                        <Play size={13} />
+                        Execute
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button small ghost"
+                      onClick={() => onSelect(action)}
+                    >
+                      <Eye size={13} />
+                      Details
+                    </button>
+                  </div>
+                </motion.article>
+              );
+            })}
+          </AnimatePresence>
         </div>
       )}
-
-      {proposed.length > 0 && (
-        <div className="simple-approval-strip">
-          <span className="eyebrow">Needs your approval</span>
-          {proposed.map((action) => (
-            <div className="simple-approval-card" key={action.action_id}>
-              <button type="button" onClick={() => onSelectAction(action)}>
-                <strong>{actionVerb(action.action_type)}</strong>
-                <span>{summarizeText(action.description, 86)}</span>
-              </button>
-              <div>
-                <button className="button small primary" type="button" onClick={() => onApprove(action)} disabled={busyActionId === action.action_id}>
-                  Approve
-                </button>
-                <button className="button small danger" type="button" onClick={() => onReject(action)} disabled={busyActionId === action.action_id}>
-                  Deny
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </MotionPanel>
+    </section>
   );
 }
 
 function OutcomesPanel({
   outcomes,
   selectedOutcomeId,
-  onSelectOutcome,
-  onAsk,
+  onSelect,
 }: {
   outcomes: OutcomeRecord[];
   selectedOutcomeId: string;
-  onSelectOutcome: (outcome: OutcomeRecord) => void;
-  onAsk: (message: string) => void;
+  onSelect: (outcome: OutcomeRecord) => void;
 }) {
-  const [question, setQuestion] = useState("");
-  const selected = outcomes.find((outcome) => outcome.id === selectedOutcomeId) || outcomes[0] || null;
-
-  function askAboutOutcome() {
-    if (!selected || !question.trim()) {
-      return;
-    }
-    onAsk(`Help me understand this outcome. Outcome: ${selected.title}. Summary: ${selected.summary}. My question: ${question.trim()}`);
-    setQuestion("");
-  }
-
   return (
-    <MotionPanel className="simple-outcomes-panel" delay={0.12}>
-      <div className="simple-panel-head">
+    <section className="panel outcomes-panel">
+      <div className="panel-header">
         <div>
           <span className="eyebrow">Outcomes</span>
-          <h2>What finished and what it means</h2>
+          <h2>What finished</h2>
         </div>
-        <FileText size={19} />
+        <ClipboardList size={16} />
       </div>
-
       {outcomes.length === 0 ? (
-        <div className="empty-state compact">Completed work will show up here as short summaries.</div>
-      ) : (
-        <div className="outcome-layout">
-          <div className="outcome-list">
-            {outcomes.map((outcome) => (
-              <button className={`outcome-row ${selected?.id === outcome.id ? "selected" : ""}`} type="button" key={outcome.id} onClick={() => onSelectOutcome(outcome)}>
-                <span className={`status-pill ${outcome.status}`}>{outcome.kind}</span>
-                <strong>{summarizeText(outcome.title, 76)}</strong>
-                <p>{outcome.summary}</p>
-              </button>
-            ))}
-          </div>
-          {selected && (
-            <div className="outcome-detail">
-              <span className={`status-pill ${selected.status}`}>{selected.status}</span>
-              <h3>{selected.title}</h3>
-              <p>{selected.summary}</p>
-              <details>
-                <summary>Show details</summary>
-                <pre>{selected.detail}</pre>
-              </details>
-              <div className="outcome-question">
-                <input
-                  value={question}
-                  onChange={(event) => setQuestion(event.target.value)}
-                  placeholder="Ask about this outcome"
-                  aria-label="Ask about selected outcome"
-                />
-                <button className="button" type="button" onClick={askAboutOutcome} disabled={!question.trim()}>
-                  Ask
-                </button>
-              </div>
-            </div>
-          )}
+        <div className="empty-state compact">
+          Completed requests and resolved actions will show up here.
         </div>
+      ) : (
+        <AnimatePresence initial={false}>
+          {outcomes.map((outcome) => (
+            <motion.button
+              key={outcome.id}
+              type="button"
+              className={`outcome-row ${outcome.status} ${
+                selectedOutcomeId === outcome.id ? "selected" : ""
+              }`}
+              onClick={() => onSelect(outcome)}
+              variants={itemMotion}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              layout
+            >
+              <span className="icon">
+                {outcome.kind === "request" ? (
+                  <MessageSquareText size={13} />
+                ) : (
+                  <Wrench size={13} />
+                )}
+              </span>
+              <div className="body">
+                <strong>{summarizeText(outcome.title, 64)}</strong>
+                <p>{outcome.summary}</p>
+              </div>
+              <time>{formatTime(outcome.timestamp)}</time>
+            </motion.button>
+          ))}
+        </AnimatePresence>
       )}
-    </MotionPanel>
+    </section>
   );
 }
 
-function ToolsDrawer({
+function AuditDrawer({
   open,
-  onClose,
-  system,
-  hasSystemError,
-  actions,
-  selectedAction,
-  selectedWorkItem,
-  busyActionId,
-  busyCreate,
-  motionActive,
+  onToggle,
   auditRequestId,
+  setAuditRequestId,
   auditRecords,
   auditJson,
-  setAuditRequestId,
-  onRefreshActions,
-  onSelectAction,
-  onApprove,
-  onReject,
-  onExecute,
-  onProposeAction,
-  onAsk,
-  onLoadAudit,
+  onLoad,
+  selectedAuditIndex,
+  setSelectedAuditIndex,
 }: {
   open: boolean;
-  onClose: () => void;
-  system: SystemState;
-  hasSystemError: boolean;
-  actions: ActionRecord[];
-  selectedAction: ActionRecord | null;
-  selectedWorkItem: WorkItem | null;
-  busyActionId: string;
-  busyCreate: boolean;
-  motionActive: boolean;
+  onToggle: () => void;
   auditRequestId: string;
+  setAuditRequestId: (value: string) => void;
   auditRecords: AuditRecord[];
   auditJson: string;
-  setAuditRequestId: (value: string) => void;
-  onRefreshActions: () => void;
-  onSelectAction: (action: ActionRecord) => void;
-  onApprove: (action: ActionRecord) => void;
-  onReject: (action: ActionRecord) => void;
-  onExecute: (action: ActionRecord) => void;
-  onProposeAction: (form: ActionFormState) => void;
-  onAsk: (message: string) => void;
-  onLoadAudit: () => void;
+  onLoad: () => void;
+  selectedAuditIndex: number;
+  setSelectedAuditIndex: (idx: number) => void;
 }) {
-  if (!open) {
-    return null;
-  }
+  const selectedAudit =
+    auditRecords[selectedAuditIndex] || auditRecords[0] || null;
 
   return (
-    <div className="tools-overlay" role="dialog" aria-modal="true" aria-label="Tools and details">
-      <button className="tools-scrim" type="button" onClick={onClose} aria-label="Close tools overlay" />
-      <aside className="tools-drawer">
-        <div className="tools-head">
-          <div>
-            <span className="eyebrow">Behind the scenes</span>
-            <h2>Tools and details</h2>
+    <div className={`drawer ${open ? "open" : ""}`}>
+      <button
+        className="drawer-head"
+        type="button"
+        onClick={onToggle}
+        style={{ width: "100%", border: 0 }}
+      >
+        <span className="lead">
+          <Search size={14} />
+          Audit timeline
+        </span>
+        <div>
+          <h3>Inspect request evidence</h3>
+          <p>
+            Load a request id to see every audited handoff, policy decision, and
+            model use.
+          </p>
+        </div>
+        <ChevronDown
+          size={16}
+          style={{
+            color: "var(--ink-2)",
+            transform: open ? "rotate(180deg)" : "none",
+            transition: "transform 200ms var(--ease)",
+          }}
+        />
+      </button>
+      <div className="drawer-body">
+        <div className="audit-grid">
+          <div style={{ display: "grid", gap: 10 }}>
+            <span className="eyebrow">Lookup</span>
+            <div className="audit-search">
+              <input
+                value={auditRequestId}
+                onChange={(event) => setAuditRequestId(event.target.value)}
+                placeholder="Paste request_id"
+                aria-label="Audit request id"
+              />
+              <button
+                type="button"
+                className="button primary"
+                onClick={onLoad}
+                disabled={!auditRequestId.trim()}
+              >
+                Load
+              </button>
+            </div>
+            {selectedAudit ? (
+              <div className="evidence-card">
+                <span className="eyebrow">Evidence</span>
+                <strong>{selectedAudit.event_type}</strong>
+                <p>
+                  {selectedAudit.message_summary || selectedAudit.reason}
+                </p>
+                <div className="evidence-grid">
+                  <span>from {selectedAudit.from_agent}</span>
+                  <span>to {selectedAudit.to_agent}</span>
+                  <span>{selectedAudit.allowed ? "allowed" : "blocked"}</span>
+                  <span>{formatTime(selectedAudit.timestamp)}</span>
+                  {selectedAudit.model_used && (
+                    <span>model {selectedAudit.model_used}</span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="empty-state compact">
+                No audit loaded. Paste a request id above.
+              </div>
+            )}
           </div>
-          <button className="icon-button" type="button" onClick={onClose} aria-label="Close tools">
-            <X size={17} />
-          </button>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            <span className="eyebrow">Timeline</span>
+            {auditRecords.length === 0 ? (
+              <div className="empty-state compact">
+                Audit records will list here once a request id is loaded.
+              </div>
+            ) : (
+              <div className="timeline">
+                {auditRecords.map((record, index) => (
+                  <button
+                    key={`${record.timestamp}-${index}`}
+                    type="button"
+                    className={`timeline-row ${
+                      selectedAuditIndex === index ? "selected" : ""
+                    }`}
+                    onClick={() => setSelectedAuditIndex(index)}
+                  >
+                    <StatusDot state={record.allowed ? "ok" : "error"} />
+                    <div className="body">
+                      <strong>{record.event_type}</strong>
+                      <span>
+                        {record.from_agent} → {record.to_agent}
+                      </span>
+                      <p>{record.message_summary || record.reason}</p>
+                    </div>
+                    <time>{formatTime(record.timestamp)}</time>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            <span className="eyebrow">Raw response</span>
+            <pre className="audit-json">{auditJson || "No audit loaded."}</pre>
+          </div>
         </div>
-        <div className="tools-stack">
-          <ActionQueue
-            actions={actions}
-            selectedActionId={selectedAction?.action_id || ""}
-            onRefresh={onRefreshActions}
-            onSelect={onSelectAction}
-            onApprove={onApprove}
-            onReject={onReject}
-            onExecute={onExecute}
-            busyActionId={busyActionId}
-          />
-          <DetailsPanel action={selectedAction} workItem={selectedWorkItem} onExecute={onExecute} busyActionId={busyActionId} />
-          <AuditViewer
-            auditRequestId={auditRequestId}
-            setAuditRequestId={setAuditRequestId}
-            auditRecords={auditRecords}
-            auditJson={auditJson}
-            onLoad={onLoadAudit}
-          />
-          <AgentMapPanel system={system} motionActive={motionActive} />
-          <RepairPanel hasError={hasSystemError} onAsk={onAsk} />
-          <ActionComposer onSubmit={onProposeAction} busy={busyCreate} />
-        </div>
-      </aside>
+      </div>
     </div>
   );
 }
 
-function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
-  const next: Record<ActionStatus, number> = {
-    proposed: 0,
-    approved: 0,
-    rejected: 0,
-    executed: 0,
-    blocked: 0,
-  };
-  for (const action of actions) {
-    next[action.status] += 1;
-  }
-  return next;
+function ActionDrawer({
+  open,
+  onToggle,
+  selectedAction,
+  busyActionId,
+  busyCreate,
+  onExecute,
+  onProposeAction,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  selectedAction: ActionRecord | null;
+  busyActionId: string;
+  busyCreate: boolean;
+  onExecute: (action: ActionRecord) => void;
+  onProposeAction: (form: ActionFormState) => void;
+}) {
+  const [form, setForm] = useState<ActionFormState>(ACTION_PRESETS[0]);
+
+  return (
+    <div className={`drawer ${open ? "open" : ""}`}>
+      <button
+        className="drawer-head"
+        type="button"
+        onClick={onToggle}
+        style={{ width: "100%", border: 0 }}
+      >
+        <span className="lead">
+          <Plus size={14} />
+          Action composer
+        </span>
+        <div>
+          <h3>Add an action to the queue</h3>
+          <p>
+            Drafts land as proposals. Policy decides the risk and human approval
+            still gates execution.
+          </p>
+        </div>
+        <ChevronDown
+          size={16}
+          style={{
+            color: "var(--ink-2)",
+            transform: open ? "rotate(180deg)" : "none",
+            transition: "transform 200ms var(--ease)",
+          }}
+        />
+      </button>
+      <div className="drawer-body">
+        <div className="audit-grid">
+          <div className="compose-action">
+            <span className="eyebrow">Presets</span>
+            <div className="preset-grid">
+              {ACTION_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="preset-card"
+                  onClick={() => setForm(preset)}
+                >
+                  <strong>{preset.label}</strong>
+                  <span>{preset.hint}</span>
+                </button>
+              ))}
+            </div>
+            <div className="form-grid">
+              <label>
+                Action
+                <select
+                  value={form.action_type}
+                  onChange={(event) =>
+                    setForm({
+                      ...form,
+                      action_type: event.target.value as ActionType,
+                    })
+                  }
+                >
+                  <option value="browser_read">browser_read</option>
+                  <option value="browser_write">browser_write</option>
+                  <option value="account_create">account_create</option>
+                  <option value="message_send">message_send</option>
+                </select>
+              </label>
+              <label>
+                Risk
+                <select
+                  value={form.risk}
+                  onChange={(event) =>
+                    setForm({ ...form, risk: event.target.value as ActionRisk })
+                  }
+                >
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              Target
+              <input
+                value={form.target}
+                onChange={(event) =>
+                  setForm({ ...form, target: event.target.value })
+                }
+              />
+            </label>
+            <label>
+              Description
+              <textarea
+                value={form.description}
+                onChange={(event) =>
+                  setForm({ ...form, description: event.target.value })
+                }
+                rows={3}
+              />
+            </label>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => onProposeAction(form)}
+              disabled={
+                busyCreate || !form.target.trim() || !form.description.trim()
+              }
+            >
+              <Plus size={14} />
+              Add to queue
+            </button>
+          </div>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            <span className="eyebrow">Selected action</span>
+            {selectedAction ? (
+              <div className="panel" style={{ background: "var(--bg-2)" }}>
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">
+                      {actionVerb(selectedAction.action_type)}
+                    </span>
+                    <h2 className="mono" style={{ fontSize: 14 }}>
+                      {shortId(selectedAction.action_id)}
+                    </h2>
+                  </div>
+                  <span className={`risk-badge ${selectedAction.risk}`}>
+                    risk {selectedAction.risk}
+                  </span>
+                </div>
+                <StageTrack stages={deriveActionStages(selectedAction)} />
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 10,
+                    marginTop: 12,
+                  }}
+                >
+                  <div>
+                    <span className="eyebrow">Status</span>
+                    <strong style={{ color: "var(--ink-0)" }}>
+                      {selectedAction.status}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="eyebrow">Updated</span>
+                    <strong style={{ color: "var(--ink-0)" }}>
+                      {formatDate(selectedAction.updated_at)}
+                    </strong>
+                  </div>
+                  <div style={{ gridColumn: "1 / -1" }}>
+                    <span className="eyebrow">Reason</span>
+                    <p style={{ color: "var(--ink-2)", margin: "4px 0 0" }}>
+                      {selectedAction.decision.reason}
+                    </p>
+                  </div>
+                </div>
+                {selectedAction.status === "approved" && (
+                  <button
+                    type="button"
+                    className="button primary"
+                    style={{ marginTop: 12 }}
+                    onClick={() => onExecute(selectedAction)}
+                    disabled={busyActionId === selectedAction.action_id}
+                  >
+                    <Play size={14} />
+                    Execute approved action
+                  </button>
+                )}
+                {selectedAction.result && (
+                  <pre className="audit-json" style={{ marginTop: 12 }}>
+                    {JSON.stringify(selectedAction.result, null, 2)}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              <div className="empty-state compact">
+                Select an action from the approvals queue to see its policy
+                decision and execution result.
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            <span className="eyebrow">Phase rules</span>
+            <div className="evidence-card">
+              <strong>Approval policy</strong>
+              <p>
+                Phase 0 keeps anything risky behind explicit human approval. The
+                gateway and policy reasoner decide allow vs block, and the audit
+                log records every state change. Money actions, public posts,
+                and irreversible deletes stay behind approval until the workflow
+                is promoted.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
+/* ----------------------------- app ----------------------------- */
+
 function App() {
-  const [system, setSystem] = useState<SystemState>(emptySystem);
+  const [system, setSystem] = useState<SystemState>(EMPTY_SYSTEM);
   const [actions, setActions] = useState<ActionRecord[]>([]);
   const [selectedAction, setSelectedAction] = useState<ActionRecord | null>(null);
   const [selectedWorkId, setSelectedWorkId] = useState("");
@@ -1834,43 +1888,154 @@ function App() {
     {
       id: "welcome",
       role: "assistant",
-      content: "Tell me what you want done. I will route the work, show what is happening, and ask only when something needs your approval.",
+      content:
+        "I am Hermes — the local operator console for agent-org. Send me a mission and I will route it through the gateway, run the manager and workers, and only break for a human decision when policy needs one.",
     },
   ]);
+  const [modifiers, setModifiers] = useState<string[]>([
+    "Local only",
+    "Show evidence",
+  ]);
+  const [filter, setFilter] = useState<"needs_you" | "ready" | "all">("needs_you");
   const [auditRequestId, setAuditRequestId] = useState("");
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [auditJson, setAuditJson] = useState("");
+  const [selectedAuditIndex, setSelectedAuditIndex] = useState(0);
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+  const [actionDrawerOpen, setActionDrawerOpen] = useState(false);
   const [notice, setNotice] = useState("");
-  const [toolsOpen, setToolsOpen] = useState(false);
   const [busyStatus, setBusyStatus] = useState(false);
   const [busyActionId, setBusyActionId] = useState("");
   const [busyRequest, setBusyRequest] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+  const [selectedAgentKey, setSelectedAgentKey] = useState("manager");
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const actionCounts = useMemo(() => countActions(actions), [actions]);
-  const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
-  const outcomes = useMemo(() => deriveOutcomes(workItems, actions), [workItems, actions]);
-  const activeWorkCount = workItems.filter((item) => item.status === "running").length;
+  const selectedWorkItem = useMemo(
+    () => workItems.find((item) => item.id === selectedWorkId) || null,
+    [selectedWorkId, workItems]
+  );
+  const outcomes = useMemo(
+    () => deriveOutcomes(workItems, actions),
+    [workItems, actions]
+  );
+  const activeWorkCount = workItems.filter(
+    (item) => item.status === "running"
+  ).length;
   const hasSystemError = system.health === "error" || system.models === "error";
-  const systemReady = system.health === "ok" && system.models === "ok";
   const hasPendingApproval = actionCounts.proposed > 0;
-  const motionActive = busyRequest || busyStatus || busyCreate || Boolean(busyActionId) || activeWorkCount > 0;
-  const attentionActive = hasPendingApproval || hasSystemError;
+  const busy =
+    busyRequest ||
+    busyStatus ||
+    busyCreate ||
+    Boolean(busyActionId) ||
+    activeWorkCount > 0;
+  const attention = hasPendingApproval || hasSystemError;
+  const liveWorkItem =
+    workItems.find((item) => item.status === "running") ||
+    workItems.find((item) => item.id === selectedWorkId) ||
+    workItems[0] ||
+    null;
 
-  function handleApiError(error: unknown) {
+  const handleApiError = useCallback((error: unknown) => {
     const apiError = error as ApiError;
     if (apiError.status === 401) {
-      setNotice("Trusted proxy rejected the request. Run token setup and rebuild the stack.");
+      setNotice(
+        "Trusted proxy rejected the request. Run token setup and rebuild the stack."
+      );
       return;
     }
     setNotice(apiError.message || "Request failed.");
-  }
+  }, []);
+
+  const loadAuditFor = useCallback(
+    async (requestId: string, showNotice = true): Promise<AuditRecord[]> => {
+      try {
+        const data = await apiFetch<{
+          request_id: string;
+          records: AuditRecord[];
+        }>(`/audit/${requestId}`);
+        setAuditRecords(data.records);
+        setAuditJson(JSON.stringify(data, null, 2));
+        setSelectedAuditIndex(0);
+        setWorkItems((current) =>
+          current.map((item) =>
+            item.request_id === requestId
+              ? { ...item, auditRecords: data.records }
+              : item
+          )
+        );
+        if (showNotice)
+          setNotice(`Loaded ${data.records.length} audit records.`);
+        return data.records;
+      } catch (error) {
+        setAuditRecords([]);
+        setAuditJson("");
+        handleApiError(error);
+        return [];
+      }
+    },
+    [handleApiError]
+  );
+
+  const refreshActions = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ actions: ActionRecord[] }>("/actions");
+      setActions(data.actions);
+      setSelectedAction((current) => {
+        if (!current) return null;
+        return (
+          data.actions.find((a) => a.action_id === current.action_id) || null
+        );
+      });
+    } catch (error) {
+      handleApiError(error);
+    }
+  }, [handleApiError]);
+
+  const refreshSystem = useCallback(async () => {
+    setBusyStatus(true);
+    const next: SystemState = {
+      ...EMPTY_SYSTEM,
+      lastCheckedAt: new Date().toISOString(),
+    };
+    try {
+      const health = await apiFetch<HealthResponse>("/health");
+      next.health = health.status === "ok" ? "ok" : "error";
+      next.healthText = `${health.service}: ${health.status}`;
+    } catch (error) {
+      next.health = "error";
+      next.healthText = (error as ApiError).message || "Health check failed";
+    }
+    try {
+      const models = await apiFetch<ModelInfo[]>("/models");
+      next.models = "ok";
+      next.modelIds = models.map((m) => m.id);
+      next.modelsText = `${models.length} alias${models.length === 1 ? "" : "es"} loaded`;
+    } catch (error) {
+      next.models = "error";
+      next.modelsText =
+        (error as ApiError).status === 401
+          ? "Trusted proxy token missing"
+          : "Model check failed";
+      handleApiError(error);
+    }
+    setSystem(next);
+    setBusyStatus(false);
+  }, [handleApiError]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshSystem(), refreshActions()]);
+  }, [refreshSystem, refreshActions]);
 
   function selectAction(action: ActionRecord) {
     setSelectedAction(action);
     setSelectedWorkId("");
     setAuditRequestId(action.request_id);
     void loadAuditFor(action.request_id, false);
+    setAuditDrawerOpen(true);
+    setActionDrawerOpen(true);
   }
 
   function selectWork(item: WorkItem) {
@@ -1882,56 +2047,24 @@ function App() {
         void loadAuditFor(item.request_id, false);
       } else {
         setAuditRecords(item.auditRecords);
-        setAuditJson(JSON.stringify({ request_id: item.request_id, records: item.auditRecords }, null, 2));
+        setAuditJson(
+          JSON.stringify(
+            { request_id: item.request_id, records: item.auditRecords },
+            null,
+            2
+          )
+        );
+        setSelectedAuditIndex(0);
       }
     }
   }
 
-  async function refreshSystem() {
-    setBusyStatus(true);
-    const next: SystemState = { ...emptySystem };
-
-    try {
-      const health = await apiFetch<HealthResponse>("/health");
-      next.health = health.status === "ok" ? "ok" : "error";
-      next.healthText = `${health.service}: ${health.status}`;
-    } catch (error) {
-      next.health = "error";
-      next.healthText = (error as ApiError).message || "Health check failed";
-    }
-
-    try {
-      const models = await apiFetch<ModelInfo[]>("/models");
-      next.models = "ok";
-      next.modelIds = models.map((model) => model.id);
-      next.modelsText = `${models.length} aliases loaded`;
-    } catch (error) {
-      next.models = "error";
-      next.modelsText = (error as ApiError).status === 401 ? "Trusted proxy token missing" : "Model check failed";
-      handleApiError(error);
-    }
-
-    setSystem(next);
-    setBusyStatus(false);
-  }
-
-  async function refreshActions() {
-    try {
-      const data = await apiFetch<{ actions: ActionRecord[] }>("/actions");
-      setActions(data.actions);
-      setSelectedAction((current) => {
-        if (!current) {
-          return null;
-        }
-        return data.actions.find((action) => action.action_id === current.action_id) || null;
-      });
-    } catch (error) {
-      handleApiError(error);
-    }
-  }
-
-  async function refreshAll() {
-    await Promise.all([refreshSystem(), refreshActions()]);
+  function toggleModifier(modifier: string) {
+    setModifiers((current) =>
+      current.includes(modifier)
+        ? current.filter((m) => m !== modifier)
+        : [...current, modifier]
+    );
   }
 
   async function submitOrgRequest(message: string) {
@@ -1948,17 +2081,12 @@ function App() {
       workers: [],
       auditRecords: [],
     };
-
     setWorkItems((current) => [runningItem, ...current].slice(0, 12));
     setSelectedWorkId(localId);
     setSelectedAction(null);
     setChatMessages((current) => [
       ...current,
-      {
-        id: crypto.randomUUID(),
-        role: "user",
-        content: userMessage,
-      },
+      { id: crypto.randomUUID(), role: "user", content: userMessage },
     ]);
 
     try {
@@ -1984,8 +2112,8 @@ function App() {
                 workers: response.workers,
                 auditRecords: records,
               }
-            : item,
-        ),
+            : item
+        )
       );
       setSelectedOutcomeId(localId);
       setChatMessages((current) => [
@@ -2002,9 +2130,21 @@ function App() {
       setNotice(`Request ${shortId(response.request_id)} completed.`);
       await refreshActions();
     } catch (error) {
+      const message = (error as ApiError).message || "Request failed";
       setWorkItems((current) =>
-        current.map((item) => (item.id === localId ? { ...item, status: "error", error: (error as ApiError).message || "Request failed" } : item)),
+        current.map((item) =>
+          item.id === localId ? { ...item, status: "error", error: message } : item
+        )
       );
+      setChatMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: `Request blocked: ${message}`,
+          isError: true,
+        },
+      ]);
       handleApiError(error);
     } finally {
       setBusyRequest(false);
@@ -2041,13 +2181,17 @@ function App() {
   async function approveAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const approved = await apiFetch<ActionRecord>(`/actions/${action.action_id}/approve`, {
-        method: "POST",
-        body: JSON.stringify({ actor: "human", reason: "approved in Control Room" }),
-      });
+      const approved = await apiFetch<ActionRecord>(
+        `/actions/${action.action_id}/approve`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            actor: "human",
+            reason: "approved in Control Room",
+          }),
+        }
+      );
       setSelectedAction(approved);
-      setSelectedWorkId("");
-      setAuditRequestId(approved.request_id);
       setNotice(`Approved ${shortId(approved.action_id)}.`);
       await refreshActions();
       await loadAuditFor(approved.request_id, false);
@@ -2061,13 +2205,17 @@ function App() {
   async function rejectAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const rejected = await apiFetch<ActionRecord>(`/actions/${action.action_id}/reject`, {
-        method: "POST",
-        body: JSON.stringify({ actor: "human", reason: "denied in Control Room" }),
-      });
+      const rejected = await apiFetch<ActionRecord>(
+        `/actions/${action.action_id}/reject`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            actor: "human",
+            reason: "denied in Control Room",
+          }),
+        }
+      );
       setSelectedAction(rejected);
-      setSelectedWorkId("");
-      setAuditRequestId(rejected.request_id);
       setNotice(`Denied ${shortId(rejected.action_id)}.`);
       await refreshActions();
       await loadAuditFor(rejected.request_id, false);
@@ -2081,14 +2229,19 @@ function App() {
   async function executeAction(action: ActionRecord) {
     setBusyActionId(action.action_id);
     try {
-      const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {
-        method: "POST",
-        body: JSON.stringify({ actor: "control_room" }),
-      });
+      const executed = await apiFetch<ActionExecuteResponse>(
+        `/actions/${action.action_id}/execute`,
+        {
+          method: "POST",
+          body: JSON.stringify({ actor: "control_room" }),
+        }
+      );
       setSelectedAction(executed.action);
-      setSelectedWorkId("");
-      setAuditRequestId(executed.action.request_id);
-      setNotice(executed.output ? `Executed ${shortId(executed.action.action_id)}.` : `Execution blocked for ${shortId(executed.action.action_id)}.`);
+      setNotice(
+        executed.output
+          ? `Executed ${shortId(executed.action.action_id)}.`
+          : `Execution blocked for ${shortId(executed.action.action_id)}.`
+      );
       await refreshActions();
       await loadAuditFor(executed.action.request_id, false);
     } catch (error) {
@@ -2098,128 +2251,172 @@ function App() {
     }
   }
 
-  async function loadAudit() {
-    await loadAuditFor(auditRequestId.trim());
+  function focusComposer() {
+    composerRef.current?.focus();
+    composerRef.current?.select();
   }
 
-  async function loadAuditFor(requestId: string, showNotice = true): Promise<AuditRecord[]> {
-    try {
-      const data = await apiFetch<{ request_id: string; records: AuditRecord[] }>(`/audit/${requestId}`);
-      setAuditRecords(data.records);
-      setAuditJson(JSON.stringify(data, null, 2));
-      setWorkItems((current) =>
-        current.map((item) => (item.request_id === requestId ? { ...item, auditRecords: data.records } : item)),
-      );
-      if (showNotice) {
-        setNotice(`Loaded ${data.records.length} audit records.`);
-      }
-      return data.records;
-    } catch (error) {
-      setAuditRecords([]);
-      setAuditJson("");
-      handleApiError(error);
-      return [];
-    }
+  function toggleTools() {
+    const next = !(auditDrawerOpen || actionDrawerOpen);
+    setAuditDrawerOpen(next);
+    setActionDrawerOpen(next);
   }
 
+  // Initial load + token cleanup
   useEffect(() => {
     localStorage.removeItem("agent-org.gatewayToken");
     localStorage.removeItem("agent-org.humanToken");
     void refreshAll();
-  }, []);
+  }, [refreshAll]);
+
+  // Auto-refresh actions while visible and system OK. Activity-tied per AGENTS.md.
+  useEffect(() => {
+    if (system.health !== "ok") return;
+    let cancelled = false;
+    const interval = window.setInterval(() => {
+      if (document.hidden) return;
+      if (cancelled) return;
+      void refreshActions();
+    }, ACTIONS_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [system.health, refreshActions]);
+
+  // Keyboard shortcuts: Cmd/Ctrl+K focuses composer, Cmd/Ctrl+/ toggles tools.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) return;
+      if (event.key === "k" || event.key === "K") {
+        event.preventDefault();
+        focusComposer();
+      } else if (event.key === "/") {
+        event.preventDefault();
+        toggleTools();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [auditDrawerOpen, actionDrawerOpen]);
 
   return (
-    <main className={`app-shell simple-shell ${motionActive ? "is-working" : ""} ${attentionActive ? "needs-attention" : ""} ${toolsOpen ? "tools-open" : ""}`}>
+    <main
+      className={`app-shell ${busy ? "is-working" : ""} ${
+        attention ? "needs-attention" : ""
+      }`}
+    >
       <div className="ambient-layer" aria-hidden="true">
         <div className="ambient-grid" />
-        {(motionActive || attentionActive) && <div className="ambient-sweep" />}
+        {(busy || attention) && <div className="ambient-sweep" />}
       </div>
-      <motion.header className="topbar simple-topbar" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.36 }}>
-        <div>
-          <span className="eyebrow">Personal agent</span>
-          <h1>What do you want handled?</h1>
-          <p>Ask once. I will show the work, summarize the outcome, and only interrupt when a decision is actually needed.</p>
-        </div>
-        <div className="topbar-actions">
-          <span className={`mode-pill ${systemReady ? "" : "warning"}`}>
-            <ShieldCheck size={15} />
-            {systemReady ? "Ready" : "Checking"}
-          </span>
-          {hasPendingApproval && <span className="mode-pill attention">{actionCounts.proposed} needs you</span>}
-          <button className="button" type="button" onClick={() => void refreshAll()} disabled={busyStatus}>
-            <RefreshCcw size={16} />
-            Refresh
-          </button>
-          <button className="button" type="button" onClick={() => setToolsOpen(true)}>
-            <Settings size={16} />
-            Tools
-          </button>
-        </div>
-      </motion.header>
 
-      {notice && (
-        <div className="notice">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice("")}>
-            Dismiss
-          </button>
-        </div>
-      )}
+      <TopBar
+        system={system}
+        actionCounts={actionCounts}
+        activeWorkCount={activeWorkCount}
+        busy={busy}
+        attention={attention}
+        onRefresh={() => void refreshAll()}
+        onToggleTools={toggleTools}
+        onFocusComposer={focusComposer}
+      />
 
-      <section className="simple-control-grid">
-        <div className="simple-primary">
-          <SimpleChatPanel messages={chatMessages} busy={busyRequest} onSubmit={(message) => void submitOrgRequest(message)} />
-          <NowPanel
-            workItems={workItems}
+      <AnimatePresence>
+        {notice && (
+          <motion.div
+            className="notice"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+          >
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice("")}>
+              Dismiss
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <section className="main-grid">
+        <div className="rail left-rail">
+          <SystemTelemetry
+            system={system}
+            actionCounts={actionCounts}
+            activeWorkCount={activeWorkCount}
+            busy={busy}
+          />
+          <AgentMap
+            busy={busy}
+            selectedAgent={selectedAgentKey}
+            onSelect={setSelectedAgentKey}
+          />
+          <Missions onPick={(prompt) => void submitOrgRequest(prompt)} busy={busy} />
+        </div>
+
+        <div className="center-stage">
+          <Composer
+            ref={composerRef}
+            busy={busy}
+            onSubmit={(text) => void submitOrgRequest(text)}
+            modifiers={modifiers}
+            onToggleModifier={toggleModifier}
+          />
+          <LiveStage workItem={liveWorkItem} busy={busy} />
+          <ConversationFeed messages={chatMessages} />
+        </div>
+
+        <div className="rail right-rail">
+          <ApprovalsPanel
             actions={actions}
-            selectedWorkId={selectedWorkId}
-            onSelectWork={selectWork}
-            onSelectAction={selectAction}
+            selectedActionId={selectedAction?.action_id || ""}
+            busyActionId={busyActionId}
+            filter={filter}
+            onChangeFilter={setFilter}
+            onRefresh={() => void refreshActions()}
+            onSelect={selectAction}
             onApprove={approveAction}
             onReject={rejectAction}
-            onSteer={(message) => void submitOrgRequest(message)}
-            busyActionId={busyActionId}
+            onExecute={executeAction}
+          />
+          <OutcomesPanel
+            outcomes={outcomes}
+            selectedOutcomeId={selectedOutcomeId}
+            onSelect={(outcome) => {
+              setSelectedOutcomeId(outcome.id);
+              if (outcome.workItem) selectWork(outcome.workItem);
+              if (outcome.action) selectAction(outcome.action);
+            }}
           />
         </div>
-        <OutcomesPanel
-          outcomes={outcomes}
-          selectedOutcomeId={selectedOutcomeId}
-          onSelectOutcome={(outcome) => {
-            setSelectedOutcomeId(outcome.id);
-            if (outcome.workItem) {
-              selectWork(outcome.workItem);
-            }
-            if (outcome.action) {
-              selectAction(outcome.action);
-            }
-          }}
-          onAsk={(message) => void submitOrgRequest(message)}
+      </section>
+
+      <section className="drawer-rail">
+        <AuditDrawer
+          open={auditDrawerOpen}
+          onToggle={() => setAuditDrawerOpen((v) => !v)}
+          auditRequestId={auditRequestId}
+          setAuditRequestId={setAuditRequestId}
+          auditRecords={auditRecords}
+          auditJson={auditJson}
+          onLoad={() => void loadAuditFor(auditRequestId.trim())}
+          selectedAuditIndex={selectedAuditIndex}
+          setSelectedAuditIndex={setSelectedAuditIndex}
         />
       </section>
-      <ToolsDrawer
-        open={toolsOpen}
-        onClose={() => setToolsOpen(false)}
-        system={system}
-        hasSystemError={hasSystemError}
-        actions={actions}
-        selectedAction={selectedAction}
-        selectedWorkItem={selectedWorkItem}
-        busyActionId={busyActionId}
-        busyCreate={busyCreate}
-        motionActive={motionActive || attentionActive}
-        auditRequestId={auditRequestId}
-        auditRecords={auditRecords}
-        auditJson={auditJson}
-        setAuditRequestId={setAuditRequestId}
-        onRefreshActions={refreshActions}
-        onSelectAction={selectAction}
-        onApprove={approveAction}
-        onReject={rejectAction}
-        onExecute={executeAction}
-        onProposeAction={proposeAction}
-        onAsk={(message) => void submitOrgRequest(message)}
-        onLoadAudit={() => void loadAudit()}
-      />
+
+      <section className="drawer-rail">
+        <ActionDrawer
+          open={actionDrawerOpen}
+          onToggle={() => setActionDrawerOpen((v) => !v)}
+          selectedAction={selectedAction}
+          busyActionId={busyActionId}
+          busyCreate={busyCreate}
+          onExecute={executeAction}
+          onProposeAction={proposeAction}
+        />
+      </section>
     </main>
   );
 }
