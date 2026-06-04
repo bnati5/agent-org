@@ -270,6 +270,35 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "browser_write":
+            if request.dry_run:
+                output = {
+                    "dry_run": True,
+                    "url": action.target,
+                    "executor": "browser-worker",
+                    "action": action.payload.get("action"),
+                    "selector": action.payload.get("selector"),
+                }
+            else:
+                try:
+                    output = self.browser.write_public_url(action.target, action.payload)
+                except BrowserExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
         else:
             output = {"error": "action executor is not implemented"}
         if request.dry_run:

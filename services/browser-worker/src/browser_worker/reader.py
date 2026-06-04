@@ -18,10 +18,11 @@ from playwright.async_api import (
 )
 
 from browser_worker.config import Settings
-from browser_worker.models import BrowserReadResponse
+from browser_worker.models import BrowserActionName, BrowserActionResponse, BrowserReadResponse
 from browser_worker.security import UrlPolicy, UrlPolicyError
 
 _READ_METHODS = {"GET", "HEAD"}
+_WRITE_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
 
 
 class BrowserReadError(RuntimeError):
@@ -37,15 +38,20 @@ class RequestGuard:
         self._policy = policy
         self._max_requests = max_requests
         self._request_count = 0
+        self._writes_allowed = False
+
+    def allow_writes_for_action(self) -> None:
+        self._writes_allowed = True
 
     async def handle(self, route: Route) -> None:
         request = route.request
         try:
             self._request_count += 1
             if self._request_count > self._max_requests:
-                raise UrlPolicyError("browser read request budget exceeded")
-            if request.method.upper() not in _READ_METHODS:
-                raise UrlPolicyError("browser reads allow only GET and HEAD requests")
+                raise UrlPolicyError("browser request budget exceeded")
+            allowed_methods = _WRITE_METHODS if self._writes_allowed else _READ_METHODS
+            if request.method.upper() not in allowed_methods:
+                raise UrlPolicyError("browser writes require an approved action window")
             await self._policy.validate(request.url)
         except UrlPolicyError:
             await route.abort("blockedbyclient")
@@ -88,6 +94,50 @@ class BrowserReader:
             raise BrowserReadTimeout("browser read timed out") from exc
         except PlaywrightError as exc:
             raise BrowserReadError("browser navigation failed") from exc
+        finally:
+            if context is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        context.close(),
+                        timeout=self._settings.close_timeout_seconds,
+                    )
+
+    async def act(
+        self,
+        *,
+        url: str,
+        action: BrowserActionName,
+        selector: str,
+        text: str | None = None,
+        value: str | None = None,
+        include_screenshot: bool = False,
+    ) -> BrowserActionResponse:
+        context: BrowserContext | None = None
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                await self._policy.validate(url)
+                context = await self._browser.new_context(
+                    accept_downloads=False,
+                    service_workers="block",
+                )
+                return await self._act_in_context(
+                    context=context,
+                    url=url,
+                    action=action,
+                    selector=selector,
+                    text=text,
+                    value=value,
+                    include_screenshot=include_screenshot,
+                )
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser action timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser action timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser action failed") from exc
         finally:
             if context is not None:
                 with suppress(PlaywrightError, TimeoutError):
@@ -149,6 +199,100 @@ class BrowserReader:
             screenshot_base64=screenshot_base64,
             screenshot_mime=screenshot_mime,
         )
+
+    async def _act_in_context(
+        self,
+        *,
+        context: BrowserContext,
+        url: str,
+        action: BrowserActionName,
+        selector: str,
+        text: str | None,
+        value: str | None,
+        include_screenshot: bool,
+    ) -> BrowserActionResponse:
+        guard = RequestGuard(self._policy, self._settings.max_requests)
+        await context.route("**/*", guard.handle)
+        await context.route_web_socket("**/*", block_websocket)
+        context.on("page", self._configure_page)
+
+        page = await context.new_page()
+        self._configure_page(page)
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=self._settings.navigation_timeout_ms,
+        )
+        if response is None:
+            raise BrowserReadError("navigation did not return an HTTP response")
+
+        await self._policy.validate(page.url)
+        locator = page.locator(selector)
+        guard.allow_writes_for_action()
+        await self._perform_action(locator, action=action, text=text, value=value)
+
+        with suppress(PlaywrightTimeoutError):
+            await page.wait_for_load_state("domcontentloaded", timeout=self._settings.post_action_wait_ms)
+
+        final_url = page.url
+        await self._policy.validate(final_url)
+        title = await page.title()
+        page_text = await page.locator("body").inner_text(timeout=self._settings.text_timeout_ms)
+        screenshot_base64 = None
+        screenshot_mime = None
+        screenshot_truncated = False
+
+        if include_screenshot:
+            screenshot = await page.screenshot(
+                type="jpeg",
+                quality=65,
+                full_page=False,
+                timeout=self._settings.screenshot_timeout_ms,
+            )
+            if len(screenshot) > self._settings.max_screenshot_bytes:
+                screenshot = screenshot[: self._settings.max_screenshot_bytes]
+                screenshot_truncated = True
+            screenshot_base64 = base64.b64encode(screenshot).decode("ascii")
+            screenshot_mime = "image/jpeg"
+
+        truncated = (
+            len(title) > self._settings.max_title_chars
+            or len(final_url) > self._settings.max_url_chars
+            or len(page_text) > self._settings.max_text_chars
+            or screenshot_truncated
+        )
+
+        return BrowserActionResponse(
+            title=title[: self._settings.max_title_chars],
+            final_url=final_url[: self._settings.max_url_chars],
+            text=page_text[: self._settings.max_text_chars],
+            status_code=response.status,
+            action=action,
+            selector=selector,
+            truncated=truncated,
+            screenshot_base64=screenshot_base64,
+            screenshot_mime=screenshot_mime,
+        )
+
+    @staticmethod
+    async def _perform_action(locator: Any, *, action: BrowserActionName, text: str | None, value: str | None) -> None:
+        if action == "click":
+            await locator.click()
+            return
+        if action == "submit":
+            await locator.click()
+            return
+        if action == "type":
+            if text is None:
+                raise BrowserReadError("type action requires text")
+            await locator.fill(text)
+            return
+        if action == "select":
+            if value is None:
+                raise BrowserReadError("select action requires value")
+            await locator.select_option(value)
+            return
+        raise BrowserReadError("unsupported browser action")
 
     @staticmethod
     def _configure_page(page: Page) -> None:

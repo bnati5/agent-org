@@ -54,11 +54,37 @@ class FakeWebSocket:
 
 
 class FakeLocator:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, context: FakeContext | None = None, selector: str = "body") -> None:
         self.text = text
+        self.context = context
+        self.selector = selector
+        self.clicked = False
+        self.filled_text: str | None = None
+        self.selected_value: str | None = None
 
     async def inner_text(self, timeout: int) -> str:
         return self.text
+
+    async def click(self) -> None:
+        self.clicked = True
+        if self.context is not None:
+            route = FakeRoute(FakeRequest("https://public.example/action", method="POST"))
+            await self.context.route_handler(route)
+            self.context.action_routes.append(route)
+
+    async def fill(self, text: str) -> None:
+        self.filled_text = text
+        if self.context is not None:
+            route = FakeRoute(FakeRequest("https://public.example/type", method="POST"))
+            await self.context.route_handler(route)
+            self.context.action_routes.append(route)
+
+    async def select_option(self, value: str) -> None:
+        self.selected_value = value
+        if self.context is not None:
+            route = FakeRoute(FakeRequest("https://public.example/select", method="POST"))
+            await self.context.route_handler(route)
+            self.context.action_routes.append(route)
 
 
 class FakeResponse:
@@ -99,8 +125,12 @@ class FakePage:
         return "Long page title"
 
     def locator(self, selector: str) -> FakeLocator:
-        assert selector == "body"
-        return FakeLocator("Visible text that is intentionally long")
+        if selector == "body":
+            return FakeLocator("Visible text that is intentionally long")
+        return FakeLocator("", self.context, selector)
+
+    async def wait_for_load_state(self, state: str, timeout: int) -> None:
+        return None
 
     async def screenshot(self, **kwargs: Any) -> bytes:
         return b"jpeg-bytes"
@@ -113,6 +143,7 @@ class FakeContext:
         self.route_handler: Any = None
         self.websocket_handler: Any = None
         self.page_handler: Any = None
+        self.action_routes: list[FakeRoute] = []
         self.closed = False
 
     async def route(self, pattern: str, handler: Any) -> None:
@@ -193,6 +224,34 @@ def test_read_can_return_bounded_screenshot() -> None:
 
         assert result.screenshot_mime == "image/jpeg"
         assert result.screenshot_base64 == "anBlZy1ieXRlcw=="
+
+    asyncio.run(run())
+
+
+def test_action_blocks_background_post_then_allows_approved_action_post() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        result = await reader.act(
+            url="https://public.example/form",
+            action="click",
+            selector="#submit",
+        )
+        context = browser.contexts[0]
+        assert context.page is not None
+
+        assert [route.action for route in context.page.routes] == [
+            ("continue", None),
+            ("continue", None),
+            ("abort", "blockedbyclient"),
+            ("abort", "blockedbyclient"),
+        ]
+        assert [route.action for route in context.action_routes] == [("continue", None)]
+        assert result.action == "click"
+        assert result.selector == "#submit"
+        assert result.status_code == 206
+        assert context.closed is True
 
     asyncio.run(run())
 

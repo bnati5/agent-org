@@ -6,7 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from org_control.config import Settings
-from org_control.models import BrowserReadResponse
+from org_control.models import BrowserActionResponse, BrowserReadResponse
 
 
 class BrowserExecutionError(RuntimeError):
@@ -19,8 +19,32 @@ class BrowserExecutor:
 
     def read_public_url(self, url: str, include_screenshot: bool = False) -> dict:
         payload = json.dumps({"url": url, "include_screenshot": include_screenshot}).encode("utf-8")
+        decoded = self._call_worker("/v1/browser/read", payload)
+        return BrowserReadResponse(
+            request_id="worker-only",
+            action_id="worker-only",
+            **decoded,
+        ).model_dump(exclude={"request_id", "action_id"})
+
+    def write_public_url(self, url: str, payload: dict) -> dict:
+        worker_payload = {
+            "url": url,
+            "action": payload.get("action"),
+            "selector": payload.get("selector"),
+            "text": payload.get("text"),
+            "value": payload.get("value"),
+            "include_screenshot": bool(payload.get("include_screenshot", False)),
+        }
+        decoded = self._call_worker("/v1/browser/action", json.dumps(worker_payload).encode("utf-8"))
+        return BrowserActionResponse(
+            request_id="worker-only",
+            action_id="worker-only",
+            **decoded,
+        ).model_dump(exclude={"request_id", "action_id"})
+
+    def _call_worker(self, path: str, payload: bytes) -> dict:
         request = urllib.request.Request(
-            f"{self.settings.browser_worker_url.rstrip('/')}/v1/browser/read",
+            f"{self.settings.browser_worker_url.rstrip('/')}{path}",
             data=payload,
             headers={"Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
@@ -30,12 +54,7 @@ class BrowserExecutor:
                 body = response.read(self.settings.browser_worker_response_max_bytes + 1)
                 if len(body) > self.settings.browser_worker_response_max_bytes:
                     raise BrowserExecutionError("browser worker response exceeded the configured size limit")
-                decoded = json.loads(body.decode("utf-8"))
-                return BrowserReadResponse(
-                    request_id="worker-only",
-                    action_id="worker-only",
-                    **decoded,
-                ).model_dump(exclude={"request_id", "action_id"})
+                return json.loads(body.decode("utf-8"))
         except json.JSONDecodeError as error:
             raise BrowserExecutionError("browser worker returned invalid JSON") from error
         except urllib.error.HTTPError as error:

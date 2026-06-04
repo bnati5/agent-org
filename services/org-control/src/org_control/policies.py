@@ -50,6 +50,24 @@ def _public_web_target(url: str) -> tuple[bool, str]:
         return False, "browser read URL is malformed"
 
 
+def _valid_browser_write_payload(payload: dict) -> tuple[bool, str]:
+    action = payload.get("action")
+    selector = payload.get("selector")
+    if action not in {"click", "type", "select", "submit"}:
+        return False, "browser_write payload action must be click, type, select, or submit"
+    if not isinstance(selector, str) or not selector.strip() or len(selector) > 512:
+        return False, "browser_write payload selector is required and must be bounded"
+    if action == "type":
+        text = payload.get("text")
+        if not isinstance(text, str) or len(text) > 2_000:
+            return False, "browser_write type action requires bounded text"
+    if action == "select":
+        value = payload.get("value")
+        if not isinstance(value, str) or len(value) > 512:
+            return False, "browser_write select action requires bounded value"
+    return True, "browser_write payload is valid"
+
+
 def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
     action_type = request.action_type or "message"
     from_role = _role(request.from_agent)
@@ -164,7 +182,28 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="public web browser read is auto-approved within the isolated browser worker",
         )
 
-    if request.action_type in {"browser_write", "account_create", "message_send"}:
+    if request.action_type == "browser_write":
+        valid_target, target_reason = _public_web_target(request.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_browser_write_payload(request.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="browser_write is supervised and requires human approval before one bounded browser action",
+            required_approval_level="human",
+        )
+
+    if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
             reason=f"{request.action_type} requires explicit human approval before execution",
@@ -203,6 +242,23 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
 
     if action.action_type == "browser_read":
         return PolicyDecision(allowed=True, reason="public web browser read can execute in the isolated browser worker")
+
+    if action.action_type == "browser_write":
+        valid_target, target_reason = _public_web_target(action.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_browser_write_payload(action.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved browser_write can execute one bounded browser action")
 
     return PolicyDecision(
         allowed=False,

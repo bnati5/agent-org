@@ -3,16 +3,30 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from browser_worker.main import create_app
-from browser_worker.models import BrowserReadResponse
+from browser_worker.models import BrowserActionResponse, BrowserReadResponse
 from browser_worker.reader import BrowserReadError, BrowserReadTimeout
 from browser_worker.security import UrlPolicyError
 
 
 class StubReader:
-    def __init__(self, result: BrowserReadResponse | Exception) -> None:
+    def __init__(self, result: BrowserReadResponse | BrowserActionResponse | Exception) -> None:
         self.result = result
 
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    async def act(
+        self,
+        *,
+        url: str,
+        action: str,
+        selector: str,
+        text: str | None = None,
+        value: str | None = None,
+        include_screenshot: bool = False,
+    ) -> BrowserActionResponse:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -65,5 +79,34 @@ def test_read_maps_timeout_errors() -> None:
 def test_read_maps_navigation_errors() -> None:
     with TestClient(create_app(reader=StubReader(BrowserReadError("failed")))) as client:
         response = client.post("/v1/browser/read", json={"url": "https://public.example"})
+
+    assert response.status_code == 502
+
+
+def test_action_returns_browser_result() -> None:
+    result = BrowserActionResponse(
+        title="Example",
+        final_url="https://public.example/final",
+        text="Clicked",
+        status_code=200,
+        action="click",
+        selector="#go",
+    )
+    with TestClient(create_app(reader=StubReader(result))) as client:
+        response = client.post(
+            "/v1/browser/action",
+            json={"url": "https://public.example", "action": "click", "selector": "#go"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == result.model_dump()
+
+
+def test_action_rejects_missing_type_text() -> None:
+    with TestClient(create_app(reader=StubReader(BrowserReadError("type action requires text")))) as client:
+        response = client.post(
+            "/v1/browser/action",
+            json={"url": "https://public.example", "action": "type", "selector": "#name"},
+        )
 
     assert response.status_code == 502

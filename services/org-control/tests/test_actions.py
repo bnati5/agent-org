@@ -199,6 +199,160 @@ def test_public_browser_read_blocks_unsafe_targets_before_execution(tmp_path):
         assert proposal.json()["status"] == "blocked"
 
 
+def test_browser_write_requires_human_approval_then_executes_one_action(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_write(self, url, payload):
+        captured["url"] = url
+        captured["payload"] = payload
+        return {
+            "title": "Form submitted",
+            "final_url": url,
+            "text": "Thanks",
+            "status_code": 200,
+            "action": payload["action"],
+            "selector": payload["selector"],
+            "truncated": False,
+            "screenshot_base64": None,
+            "screenshot_mime": None,
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "write_public_url", fake_write)
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-browser-write",
+            "proposer": "org_control",
+            "department": "browser",
+            "action_type": "browser_write",
+            "target": "https://example.com/form",
+            "description": "Click the submit button.",
+            "risk": "medium",
+            "payload": {"action": "click", "selector": "#submit"},
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "proposed"
+    assert action["decision"]["allowed"] is True
+    assert action["decision"]["required_approval_level"] == "human"
+
+    blocked = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert blocked.status_code == 200
+    assert blocked.json()["output"] is None
+    assert blocked.json()["action"]["status"] == "proposed"
+
+    approved = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["title"] == "Form submitted"
+    assert body["output"]["action"] == "click"
+    assert body["output"]["selector"] == "#submit"
+    assert captured["url"] == "https://example.com/form"
+    assert captured["payload"]["action"] == "click"
+
+    audit = client.get("/v1/audit/req-browser-write").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_proposed" in event_types
+    assert "action_executed" in event_types
+
+
+def test_browser_write_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
+    def fake_write(self, url, payload):
+        from org_control.browser import BrowserExecutionError
+
+        raise BrowserExecutionError("worker rejected action")
+
+    monkeypatch.setattr(BrowserExecutor, "write_public_url", fake_write)
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-browser-write-failure",
+            "action_type": "browser_write",
+            "target": "https://example.com/form",
+            "description": "Type into a field.",
+            "risk": "medium",
+            "payload": {"action": "type", "selector": "#name", "text": "hello"},
+        },
+    ).json()
+
+    client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "failed"
+    assert body["output"]["error"] == "worker rejected action"
+
+    audit = client.get("/v1/audit/req-browser-write-failure").json()["records"]
+    assert "action_failed" in [record["event_type"] for record in audit]
+
+
+def test_browser_write_blocks_unsafe_targets_and_invalid_payloads(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    for target in (
+        "file:///etc/passwd",
+        "http://localhost:8000/ready",
+        "http://127.0.0.1:8000/ready",
+        "http://user:password@example.com/",
+    ):
+        proposal = client.post(
+            "/v1/actions/propose",
+            json={
+                "action_type": "browser_write",
+                "target": target,
+                "description": "Attempt a write on a blocked target.",
+                "risk": "medium",
+                "payload": {"action": "click", "selector": "#go"},
+            },
+        )
+        assert proposal.status_code == 200
+        assert proposal.json()["status"] == "blocked"
+
+    for payload in (
+        {"action": "navigate", "selector": "#go"},
+        {"action": "click"},
+        {"action": "type", "selector": "#name"},
+        {"action": "select", "selector": "#opt"},
+    ):
+        proposal = client.post(
+            "/v1/actions/propose",
+            json={
+                "action_type": "browser_write",
+                "target": "https://example.com/form",
+                "description": "Attempt a write with an invalid payload.",
+                "risk": "medium",
+                "payload": payload,
+            },
+        )
+        assert proposal.status_code == 200
+        assert proposal.json()["status"] == "blocked"
+
+
 def test_unknown_action_type_is_blocked(tmp_path):
     app = create_app(_settings(tmp_path))
     client = TestClient(app)

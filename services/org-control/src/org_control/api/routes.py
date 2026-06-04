@@ -24,6 +24,7 @@ from org_control.models import (
     AgentMessageResponse,
     AuditQueryResponse,
     AuditRecord,
+    BrowserActionRequest,
     BrowserReadRequest,
     BrowserReadResponse,
     HealthResponse,
@@ -197,6 +198,29 @@ def create_router(
             action_id=result.action.action_id,
             **result.output,
         )
+
+    @router.post("/v1/browser/action", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
+    def browser_action(request: BrowserActionRequest) -> ActionRecord:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="browser_write",
+                target=request.url,
+                description=f"Run one supervised browser {request.action} action from {request.source}.",
+                risk="medium",
+                payload={
+                    "action": request.action,
+                    "selector": request.selector,
+                    "text": request.text,
+                    "value": request.value,
+                    "include_screenshot": request.include_screenshot,
+                },
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        return action
 
     @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
     def org_request(request: OrgRequest, http_request: Request) -> OrgResponse:
