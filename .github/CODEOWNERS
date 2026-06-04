@@ -9,7 +9,10 @@ scripts/** @bnati5
 integrations/hermes/** @bnati5
 services/org-control/src/org_control/api/** @bnati5
 services/org-control/src/org_control/audit.py @bnati5
+services/org-control/src/org_control/actions.py @bnati5
+services/org-control/src/org_control/browser.py @bnati5
 services/org-control/src/org_control/config.py @bnati5
 services/org-control/src/org_control/handoffs.py @bnati5
 services/org-control/src/org_control/memory.py @bnati5
 services/org-control/src/org_control/policies.py @bnati5
+services/browser-worker/** @bnati5

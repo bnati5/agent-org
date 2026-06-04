@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import io
+import urllib.error
+
+import pytest
+
+from org_control.browser import BrowserExecutionError, BrowserExecutor
+from org_control.config import Settings
+from org_control.main import create_app
+from fastapi.testclient import TestClient
+
+
+class FakeResponse:
+    def __init__(self, body: bytes):
+        self.body = io.BytesIO(body)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def read(self, amount: int = -1) -> bytes:
+        return self.body.read(amount)
+
+
+def test_browser_executor_returns_bounded_worker_json(monkeypatch):
+    monkeypatch.setattr(
+        "org_control.browser.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(
+            b'{"title":"Example","text":"Body","final_url":"https://example.com/","status_code":200,"truncated":false}'
+        ),
+    )
+
+    result = BrowserExecutor(Settings()).read_public_url("https://example.com/")
+
+    assert result == {
+        "title": "Example",
+        "text": "Body",
+        "final_url": "https://example.com/",
+        "status_code": 200,
+        "truncated": False,
+        "screenshot_base64": None,
+        "screenshot_mime": None,
+    }
+
+
+def test_browser_executor_rejects_oversized_worker_response(monkeypatch):
+    monkeypatch.setattr(
+        "org_control.browser.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(b"x" * 33),
+    )
+
+    with pytest.raises(BrowserExecutionError, match="exceeded"):
+        BrowserExecutor(Settings(browser_worker_response_max_bytes=32)).read_public_url("https://example.com/")
+
+
+def test_browser_executor_returns_safe_worker_http_error(monkeypatch):
+    def fail(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            422,
+            "blocked",
+            {},
+            io.BytesIO(b'{"detail":"private network target blocked"}'),
+        )
+
+    monkeypatch.setattr("org_control.browser.urllib.request.urlopen", fail)
+
+    with pytest.raises(BrowserExecutionError, match="private network target blocked"):
+        BrowserExecutor(Settings()).read_public_url("http://127.0.0.1/")
+
+
+def test_org_control_browser_read_endpoint_routes_through_action_ledger(tmp_path, monkeypatch):
+    def fake_read(self, url, include_screenshot=False):
+        assert url == "https://example.com/"
+        assert include_screenshot is True
+        return {
+            "title": "Example",
+            "final_url": "https://example.com/",
+            "text": "Visible text",
+            "status_code": 200,
+            "truncated": False,
+            "screenshot_base64": "abc",
+            "screenshot_mime": "image/jpeg",
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "read_public_url", fake_read)
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/browser/read",
+        json={"url": "https://example.com/", "include_screenshot": True, "source": "test"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["request_id"]
+    assert body["action_id"]
+    assert body["title"] == "Example"
+    assert body["screenshot_base64"] == "abc"
+
+
+def test_org_control_browser_read_endpoint_rejects_private_targets(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post("/v1/browser/read", json={"url": "http://127.0.0.1:8000/ready"})
+
+    assert response.status_code == 400

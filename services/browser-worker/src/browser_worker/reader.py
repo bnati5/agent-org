@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+from contextlib import suppress
+from typing import Any
+
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Download,
+    Error as PlaywrightError,
+    Page,
+    Route,
+    TimeoutError as PlaywrightTimeoutError,
+    WebSocketRoute,
+    async_playwright,
+)
+
+from browser_worker.config import Settings
+from browser_worker.models import BrowserReadResponse
+from browser_worker.security import UrlPolicy, UrlPolicyError
+
+_READ_METHODS = {"GET", "HEAD"}
+
+
+class BrowserReadError(RuntimeError):
+    """Raised when Chromium cannot complete a browser read."""
+
+
+class BrowserReadTimeout(BrowserReadError):
+    """Raised when a browser read exceeds the configured deadline."""
+
+
+class RequestGuard:
+    def __init__(self, policy: UrlPolicy, max_requests: int) -> None:
+        self._policy = policy
+        self._max_requests = max_requests
+        self._request_count = 0
+
+    async def handle(self, route: Route) -> None:
+        request = route.request
+        try:
+            self._request_count += 1
+            if self._request_count > self._max_requests:
+                raise UrlPolicyError("browser read request budget exceeded")
+            if request.method.upper() not in _READ_METHODS:
+                raise UrlPolicyError("browser reads allow only GET and HEAD requests")
+            await self._policy.validate(request.url)
+        except UrlPolicyError:
+            await route.abort("blockedbyclient")
+            return
+
+        await route.continue_()
+
+
+async def block_websocket(web_socket: WebSocketRoute) -> None:
+    await web_socket.close(code=1008, reason="WebSockets are disabled")
+
+
+def _consume_task_error(task: asyncio.Task[None]) -> None:
+    with suppress(asyncio.CancelledError, PlaywrightError):
+        task.result()
+
+
+class BrowserReader:
+    def __init__(self, browser: Browser, settings: Settings, policy: UrlPolicy | None = None) -> None:
+        self._browser = browser
+        self._settings = settings
+        self._policy = policy or UrlPolicy(max_url_chars=settings.max_url_chars)
+
+    async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse:
+        context: BrowserContext | None = None
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                await self._policy.validate(url)
+                context = await self._browser.new_context(
+                    accept_downloads=False,
+                    service_workers="block",
+                )
+                return await self._read_in_context(context, url, include_screenshot)
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser read timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser read timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser navigation failed") from exc
+        finally:
+            if context is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        context.close(),
+                        timeout=self._settings.close_timeout_seconds,
+                    )
+
+    async def _read_in_context(self, context: BrowserContext, url: str, include_screenshot: bool) -> BrowserReadResponse:
+        guard = RequestGuard(self._policy, self._settings.max_requests)
+        await context.route("**/*", guard.handle)
+        await context.route_web_socket("**/*", block_websocket)
+        context.on("page", self._configure_page)
+
+        page = await context.new_page()
+        self._configure_page(page)
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=self._settings.navigation_timeout_ms,
+        )
+        if response is None:
+            raise BrowserReadError("navigation did not return an HTTP response")
+
+        final_url = page.url
+        await self._policy.validate(final_url)
+        title = await page.title()
+        text = await page.locator("body").inner_text(timeout=self._settings.text_timeout_ms)
+        screenshot_base64 = None
+        screenshot_mime = None
+        screenshot_truncated = False
+
+        if include_screenshot:
+            screenshot = await page.screenshot(
+                type="jpeg",
+                quality=65,
+                full_page=False,
+                timeout=self._settings.screenshot_timeout_ms,
+            )
+            if len(screenshot) > self._settings.max_screenshot_bytes:
+                screenshot = screenshot[: self._settings.max_screenshot_bytes]
+                screenshot_truncated = True
+            screenshot_base64 = base64.b64encode(screenshot).decode("ascii")
+            screenshot_mime = "image/jpeg"
+
+        truncated = (
+            len(title) > self._settings.max_title_chars
+            or len(final_url) > self._settings.max_url_chars
+            or len(text) > self._settings.max_text_chars
+            or screenshot_truncated
+        )
+
+        return BrowserReadResponse(
+            title=title[: self._settings.max_title_chars],
+            final_url=final_url[: self._settings.max_url_chars],
+            text=text[: self._settings.max_text_chars],
+            status_code=response.status,
+            truncated=truncated,
+            screenshot_base64=screenshot_base64,
+            screenshot_mime=screenshot_mime,
+        )
+
+    @staticmethod
+    def _configure_page(page: Page) -> None:
+        page.on("download", BrowserReader._cancel_download)
+
+    @staticmethod
+    def _cancel_download(download: Download) -> None:
+        task = asyncio.create_task(download.cancel())
+        task.add_done_callback(_consume_task_error)
+
+
+class ChromiumManager:
+    def __init__(self) -> None:
+        self._playwright: Any | None = None
+        self._browser: Browser | None = None
+
+    @property
+    def browser(self) -> Browser:
+        if self._browser is None:
+            raise RuntimeError("Chromium has not been started")
+        return self._browser
+
+    async def start(self) -> None:
+        self._playwright = await async_playwright().start()
+        try:
+            self._browser = await self._playwright.chromium.launch(headless=True)
+        except Exception:
+            await self._playwright.stop()
+            self._playwright = None
+            raise
+
+    async def stop(self) -> None:
+        if self._browser is not None:
+            await self._browser.close()
+            self._browser = None
+        if self._playwright is not None:
+            await self._playwright.stop()
+            self._playwright = None

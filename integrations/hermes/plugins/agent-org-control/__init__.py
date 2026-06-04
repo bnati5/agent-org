@@ -13,6 +13,9 @@ DEFAULT_ORG_CONTROL_URL = "http://127.0.0.1:8000"
 TOKEN_HEADER = "X-Agent-Org-Token"
 HUMAN_TOKEN_HEADER = "X-Agent-Org-Human-Token"
 SAFE_ERROR_LIMIT = 240
+SAFE_BROWSE_TITLE_LIMIT = 160
+SAFE_BROWSE_TEXT_LIMIT = 2800
+SAFE_BROWSE_URL_LIMIT = 512
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]+"),
@@ -35,6 +38,19 @@ def _safe_error(error: Exception) -> str:
     if len(message) <= SAFE_ERROR_LIMIT:
         return message
     return f"{message[: SAFE_ERROR_LIMIT - 3]}..."
+
+
+def _bounded_safe_text(value: Any, limit: int, *, single_line: bool = False) -> str:
+    safe = _redact(str(value or ""))
+    safe = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", safe)
+    if single_line:
+        safe = re.sub(r"\s+", " ", safe)
+    else:
+        safe = safe.replace("\r\n", "\n").replace("\r", "\n")
+    safe = safe.strip()
+    if len(safe) <= limit:
+        return safe
+    return f"{safe[: limit - 3]}..."
 
 
 def _org_control_url() -> str:
@@ -193,6 +209,105 @@ def _handle_org_propose(args: str) -> str:
         return f"propose failed: {_safe_error(error)}"
 
 
+def _safe_browse_response(action: dict[str, Any], output: dict[str, Any] | None = None) -> dict[str, Any]:
+    decision = action.get("decision") if isinstance(action.get("decision"), dict) else {}
+    safe_output = None
+    if output is not None:
+        final_url = output.get("final_url") or output.get("url") or action.get("target", "")
+        safe_output = {
+            "title": _bounded_safe_text(output.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+            "text": _bounded_safe_text(output.get("text", ""), SAFE_BROWSE_TEXT_LIMIT),
+            "final_url": _bounded_safe_text(final_url, SAFE_BROWSE_URL_LIMIT, single_line=True),
+            "error": _bounded_safe_text(output.get("error", ""), SAFE_ERROR_LIMIT, single_line=True),
+        }
+    return {
+        "action_id": _bounded_safe_text(action.get("action_id", ""), 64, single_line=True),
+        "request_id": _bounded_safe_text(action.get("request_id", ""), 64, single_line=True),
+        "status": _bounded_safe_text(action.get("status", ""), 32, single_line=True),
+        "decision": {
+            "allowed": bool(decision.get("allowed", False)),
+            "reason": _bounded_safe_text(decision.get("reason", ""), SAFE_ERROR_LIMIT, single_line=True),
+            "required_approval_level": _bounded_safe_text(
+                decision.get("required_approval_level", ""), 64, single_line=True
+            )
+            or None,
+        },
+        "output": safe_output,
+    }
+
+
+def _browse_via_org_control(url: str) -> dict[str, Any]:
+    clean_url = url.strip()
+    if not clean_url:
+        raise ValueError("usage: /org browse <url>")
+    action = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/actions/propose",
+        payload={
+            "action_type": "browser_read",
+            "target": clean_url,
+            "description": "Read this URL through org-control.",
+            "risk": "low",
+            "proposer": "hermes",
+            "department": _env("AGENT_ORG_CONTROL_DEPARTMENT", "phase0") or "phase0",
+        },
+    )
+    if action.get("status") != "approved":
+        return _safe_browse_response(action)
+
+    action_id = _validate_action_id(str(action.get("action_id", "")))
+    if not action_id:
+        raise RuntimeError("org-control returned an invalid action ID")
+    result = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/actions/{action_id}/execute",
+        payload={"actor": "hermes"},
+    )
+    executed_action = result.get("action") if isinstance(result.get("action"), dict) else action
+    output = result.get("output") if isinstance(result.get("output"), dict) else None
+    return _safe_browse_response(executed_action, output)
+
+
+def _format_browse_response(data: dict[str, Any]) -> str:
+    decision = data.get("decision") if isinstance(data.get("decision"), dict) else {}
+    status = str(data.get("status", ""))
+    reason = str(decision.get("reason", "")).strip() or "unknown"
+    if status == "blocked" or not decision.get("allowed", False):
+        return f"browse blocked: {reason}"
+
+    output = data.get("output")
+    if isinstance(output, dict):
+        if output.get("error"):
+            return f"browse failed: {output['error']}"
+        action_id = str(data.get("action_id", ""))
+        request_id = str(data.get("request_id", ""))
+        lines = [
+            f"executed [{action_id[:8]}]",
+            f"request_id: {request_id}",
+            f"title: {output.get('title', '')}",
+            f"final_url: {output.get('final_url', '')}",
+            "",
+            str(output.get("text", "")),
+        ]
+        return "\n".join(lines).strip()
+
+    action_id = str(data.get("action_id", ""))
+    short_id = action_id[:8]
+    return (
+        f"browse proposed [{short_id}]\n"
+        f"status: {status or 'unknown'}\n"
+        f"policy: {reason}\n"
+        f"use /org approve {action_id} to execute"
+    )
+
+
+def _handle_org_browse(args: str) -> str:
+    try:
+        return _format_browse_response(_browse_via_org_control(args))
+    except Exception as error:
+        return f"browse failed: {_safe_error(error)}"
+
+
 def _handle_org_remember(args: str) -> str:
     content = args.strip()
     if not content:
@@ -237,6 +352,8 @@ def _handle_org_command(raw_args: str) -> str:
         stripped = raw_args.strip()
         if stripped.lower().startswith("propose "):
             return _handle_org_propose(stripped[len("propose "):].strip())
+        if stripped.lower() == "browse" or stripped.lower().startswith("browse "):
+            return _handle_org_browse(stripped[len("browse"):].strip())
         if stripped.lower().startswith("remember "):
             return _handle_org_remember(stripped[len("remember "):].strip())
         if stripped.lower() == "memories":
@@ -383,6 +500,17 @@ def _handle_agentorg_request(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_browse(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        return json.dumps(
+            {"success": True, "response": _browse_via_org_control(str(params.get("url", "")))},
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _is_telegram_context(values: dict[str, Any]) -> bool:
     for key in ("platform", "surface", "session_key", "toolset", "toolsets"):
         value = values.get(key)
@@ -395,11 +523,11 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
     del args, task_id
     if not _is_telegram_context(kwargs):
         return None
-    if tool_name == "agentorg_request":
+    if tool_name in {"agentorg_request", "agentorg_browse"}:
         return None
     return {
         "action": "block",
-        "message": "Phase 0C Telegram sessions can only use /org through org-control.",
+        "message": "Telegram sessions can only use agentorg_request and agentorg_browse through org-control.",
     }
 
 
@@ -433,11 +561,32 @@ def register(ctx):
         handler=_handle_agentorg_request,
         description="Send a controlled request through org-control.",
     )
+    browse_schema = {
+        "name": "agentorg_browse",
+        "description": "Propose a controlled browser read through the local org-control API.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "The URL to read through org-control.",
+                },
+            },
+            "required": ["url"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_browse",
+        toolset="agent-org-control",
+        schema=browse_schema,
+        handler=_handle_agentorg_browse,
+        description="Propose a controlled browser read through org-control.",
+    )
     ctx.register_command(
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: propose <type> <target> <desc>, "
+            "Send a request through org-control. Subcommands: browse <url>, propose <type> <target> <desc>, "
             "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )

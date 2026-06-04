@@ -45,6 +45,8 @@ Approves a proposed action. The human approval token is looked up server-side fr
 
 For `browser_read` actions against `agent-org://local-test-page`, the action executes immediately and the result is returned.
 
+For public `http` and `https` browser reads, use `/org browse <url>`. That command proposes, auto-approves, executes, and returns the bounded browser-worker result in one step.
+
 For all other action types, the approval is recorded but execution is not triggered (no executor exists yet in Phase 0F).
 
 ```
@@ -79,6 +81,16 @@ Denies a proposed or approved action. Sets status to rejected. Does not require 
 ```
 
 Top-level `/actions`, `/approve`, and `/deny` may not work in every Hermes surface because Hermes has its own slash-command handling. Use the `/org ...` forms above in Telegram.
+
+### /org browse
+
+Reads a public web page through the isolated browser worker.
+
+```
+/org browse https://www.iana.org/
+```
+
+The response includes the action ID, title, final URL, status code, and bounded visible text. Localhost, private IPs, link-local addresses, credentials in URLs, non-HTTP schemes, WebSockets, service workers, downloads, and non-read requests are blocked by the browser-worker policy.
 
 ## Environment setup
 
@@ -125,12 +137,13 @@ docker compose up -d --build
 - Both tokens are validated with `secrets.compare_digest` in org-control.
 - Action IDs are UUIDs validated server-side; malformed IDs return 404.
 - Audit records are written for every approve, reject, and execute event.
-- The only action that executes automatically after approval is `browser_read` against the local test target. All other action types require a future executor.
+- Public `http` and `https` browser reads can execute automatically through the isolated browser worker.
+- The local test target still executes automatically after approval for smoke testing.
+- Browser writes, account creation, and messages still require future typed executors.
 
 ## What does not work yet
 
 - `/org approve` on `browser_write`, `account_create`, or `message_send` records the approval but cannot execute. A dedicated executor for each action type must be added before Phase 0G.
-- Real browser URLs are not allowlisted yet. Only `agent-org://local-test-page` can execute.
 - Concurrent approve and execute calls are not locked (see issue #9). Single-user use avoids the race in practice.
 
 ## Test coverage

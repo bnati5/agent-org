@@ -15,6 +15,8 @@ class Settings:
     default_model: str = "agentorg-default"
     reason_model: str = "agentorg-reason"
     code_model: str = "agentorg-code"
+    uncensored_model: str = "agentorg-uncensored"
+    fast_router_model: str = "agentorg-fast-router"
     litellm_base_url: str = "http://127.0.0.1:4000/v1"
     litellm_api_key: str = "local-dev-placeholder"
     org_control_gateway_token: str = ""
@@ -28,6 +30,9 @@ class Settings:
     memory_history_turn_limit: int = 4
     memory_history_char_limit: int = 1800
     memory_history_storage_turn_limit: int = 200
+    browser_worker_url: str = "http://browser-worker:8100"
+    browser_worker_timeout_seconds: int = 30
+    browser_worker_response_max_bytes: int = 128_000
 
 
 def _int_env(name: str, default: int) -> int:
@@ -46,6 +51,8 @@ def get_settings() -> Settings:
         default_model=os.getenv("ORG_CONTROL_DEFAULT_MODEL", "agentorg-default"),
         reason_model=os.getenv("ORG_CONTROL_REASON_MODEL", "agentorg-reason"),
         code_model=os.getenv("ORG_CONTROL_CODE_MODEL", "agentorg-code"),
+        uncensored_model=os.getenv("ORG_CONTROL_UNCENSORED_MODEL", "agentorg-uncensored"),
+        fast_router_model=os.getenv("ORG_CONTROL_FAST_ROUTER_MODEL", "agentorg-fast-router"),
         litellm_base_url=os.getenv("LITELLM_BASE_URL", "http://127.0.0.1:4000/v1"),
         litellm_api_key=os.getenv("LITELLM_API_KEY", "local-dev-placeholder"),
         org_control_gateway_token=os.getenv("ORG_CONTROL_GATEWAY_TOKEN", ""),
@@ -59,4 +66,7 @@ def get_settings() -> Settings:
         memory_history_turn_limit=_int_env("MEMORY_HISTORY_TURN_LIMIT", 4),
         memory_history_char_limit=_int_env("MEMORY_HISTORY_CHAR_LIMIT", 1800),
         memory_history_storage_turn_limit=_int_env("MEMORY_HISTORY_STORAGE_TURN_LIMIT", 200),
+        browser_worker_url=os.getenv("BROWSER_WORKER_URL", "http://browser-worker:8100"),
+        browser_worker_timeout_seconds=_int_env("BROWSER_WORKER_TIMEOUT_SECONDS", 30),
+        browser_worker_response_max_bytes=_int_env("BROWSER_WORKER_RESPONSE_MAX_BYTES", 128_000),
     )

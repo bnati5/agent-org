@@ -5,7 +5,8 @@ This plugin is the controlled Phase 0C bridge from Hermes to `org-control`.
 It registers:
 
 - `/org <request>` for Telegram and CLI sessions.
-- `agentorg_request` as a secondary tool path.
-- A Telegram tool guard that blocks non-`agentorg_request` tool calls.
+- `/org browse <url>` to propose a controlled `browser_read` action and execute it only when org-control auto-approves it.
+- `agentorg_request` and `agentorg_browse` as controlled tool paths.
+- A Telegram tool guard that blocks tools other than `agentorg_request` and `agentorg_browse`.
 
 Required runtime configuration lives in `~/.hermes/.env`, not in this repo.

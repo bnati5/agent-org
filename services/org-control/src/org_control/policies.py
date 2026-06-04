@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
 from org_control.models import ActionProposalRequest, ActionRecord, AgentMessageRequest, PolicyDecision
 
 
@@ -23,6 +26,28 @@ def _role(agent: str) -> str:
 
 def _same_department_manager(to_agent: str, department: str) -> bool:
     return to_agent in {"department_manager", "same_department_manager", f"{department}_manager"}
+
+
+def _public_web_target(url: str) -> tuple[bool, str]:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"}:
+            return False, "browser reads require an http or https URL"
+        if not parsed.hostname:
+            return False, "browser reads require a hostname"
+        if parsed.username or parsed.password:
+            return False, "browser reads cannot embed credentials in the URL"
+        if parsed.hostname.lower() == "localhost":
+            return False, "browser reads cannot target localhost"
+        try:
+            address = ip_address(parsed.hostname)
+        except ValueError:
+            return True, "public hostname requires browser-worker DNS enforcement"
+        if not address.is_global:
+            return False, "browser reads cannot target private or reserved IP addresses"
+        return True, "public IP address is allowed"
+    except ValueError:
+        return False, "browser read URL is malformed"
 
 
 def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
@@ -120,13 +145,23 @@ def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
 
 def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
     if request.action_type == "browser_read" and request.target == "agent-org://local-test-page":
-        return PolicyDecision(allowed=True, reason="local browser-read test action is allowlisted")
-
-    if request.action_type == "browser_read":
         return PolicyDecision(
             allowed=True,
-            reason="browser read outside the local test page requires supervised approval",
+            reason="local browser-read test action preserves the approval workflow smoke path",
             required_approval_level="human",
+        )
+
+    if request.action_type == "browser_read":
+        valid_target, reason = _public_web_target(request.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="public web browser read is auto-approved within the isolated browser worker",
         )
 
     if request.action_type in {"browser_write", "account_create", "message_send"}:
@@ -150,7 +185,7 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
             reason="executed action cannot be executed again",
             required_approval_level="org_control",
         )
-    if action.status in {"rejected", "blocked"}:
+    if action.status in {"rejected", "blocked", "failed"}:
         return PolicyDecision(
             allowed=False,
             reason=f"action status {action.status} cannot be executed",
@@ -165,6 +200,9 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
 
     if action.action_type == "browser_read" and action.target == "agent-org://local-test-page":
         return PolicyDecision(allowed=True, reason="local browser-read test action can execute")
+
+    if action.action_type == "browser_read":
+        return PolicyDecision(allowed=True, reason="public web browser read can execute in the isolated browser worker")
 
     return PolicyDecision(
         allowed=False,

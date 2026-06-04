@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from org_control.browser import BrowserExecutor
 from org_control.config import Settings
 from org_control.main import create_app
 
@@ -94,6 +95,108 @@ def test_message_send_can_be_proposed_but_not_executed_without_approval(tmp_path
     assert body["action"]["status"] == "proposed"
     assert body["action"]["decision"]["allowed"] is False
     assert body["action"]["decision"]["required_approval_level"] == "human"
+
+
+def test_public_browser_read_auto_approves_and_executes_in_browser_worker(tmp_path, monkeypatch):
+    def fake_read(self, url, include_screenshot=False):
+        assert url == "https://example.com/"
+        assert include_screenshot is False
+        return {
+            "title": "Example Domain",
+            "text": "Example Domain",
+            "final_url": url,
+            "status_code": 200,
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "read_public_url", fake_read)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-public-read",
+            "action_type": "browser_read",
+            "target": "https://example.com/",
+            "description": "Read a public web page.",
+            "risk": "low",
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "approved"
+    assert action["decision"]["required_approval_level"] is None
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["title"] == "Example Domain"
+    assert body["output"]["final_url"] == "https://example.com/"
+
+    audit = client.get("/v1/audit/req-public-read").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_auto_approved" in event_types
+    assert "action_executed" in event_types
+
+
+def test_public_browser_read_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
+    def fake_read(self, url, include_screenshot=False):
+        from org_control.browser import BrowserExecutionError
+
+        raise BrowserExecutionError("worker failed")
+
+    monkeypatch.setattr(BrowserExecutor, "read_public_url", fake_read)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-public-read-failure",
+            "action_type": "browser_read",
+            "target": "https://example.com/",
+            "description": "Read a public web page.",
+            "risk": "low",
+        },
+    ).json()
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "failed"
+    assert body["output"]["error"] == "worker failed"
+
+    audit = client.get("/v1/audit/req-public-read-failure").json()["records"]
+    assert "action_failed" in [record["event_type"] for record in audit]
+
+
+def test_public_browser_read_blocks_unsafe_targets_before_execution(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    for target in (
+        "file:///etc/passwd",
+        "http://localhost:8000/ready",
+        "http://127.0.0.1:8000/ready",
+        "http://user:password@example.com/",
+    ):
+        proposal = client.post(
+            "/v1/actions/propose",
+            json={
+                "action_type": "browser_read",
+                "target": target,
+                "description": "Read a blocked target.",
+                "risk": "low",
+            },
+        )
+
+        assert proposal.status_code == 200
+        assert proposal.json()["status"] == "blocked"
 
 
 def test_unknown_action_type_is_blocked(tmp_path):

@@ -24,6 +24,8 @@ from org_control.models import (
     AgentMessageResponse,
     AuditQueryResponse,
     AuditRecord,
+    BrowserReadRequest,
+    BrowserReadResponse,
     HealthResponse,
     ModelInfo,
     MemoryEntry,
@@ -163,7 +165,38 @@ def create_router(
             ModelInfo(id=settings.default_model),
             ModelInfo(id=settings.reason_model),
             ModelInfo(id=settings.code_model),
+            ModelInfo(id=settings.uncensored_model),
+            ModelInfo(id=settings.fast_router_model),
         ]
+
+    @router.post("/v1/browser/read", response_model=BrowserReadResponse, dependencies=[Depends(require_gateway_token)])
+    def browser_read(request: BrowserReadRequest) -> BrowserReadResponse:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="browser_read",
+                target=request.url,
+                description=f"Read public URL from {request.source}.",
+                risk="low",
+                payload={"include_screenshot": request.include_screenshot},
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="browser read failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
+        return BrowserReadResponse(
+            request_id=result.action.request_id,
+            action_id=result.action.action_id,
+            **result.output,
+        )
 
     @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
     def org_request(request: OrgRequest, http_request: Request) -> OrgResponse:

@@ -17,9 +17,11 @@ AuditEventType = Literal[
     "agent_message",
     "system_health",
     "action_proposed",
+    "action_auto_approved",
     "action_approved",
     "action_rejected",
     "action_executed",
+    "action_failed",
     "action_dry_run",
     "memory_recalled",
     "memory_written",
@@ -144,7 +146,26 @@ class MemoryRememberResponse(BaseModel):
     entry: MemoryEntry | None = None
 
 
-ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked"]
+class BrowserReadRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4_096)
+    department: str = Field(default="browser", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+    include_screenshot: bool = False
+
+
+class BrowserReadResponse(BaseModel):
+    request_id: str
+    action_id: str
+    title: str
+    final_url: str
+    text: str
+    status_code: int
+    truncated: bool = False
+    screenshot_base64: str | None = None
+    screenshot_mime: str | None = None
+
+
+ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
 ActionRisk = Literal["low", "medium", "high"]
 
 

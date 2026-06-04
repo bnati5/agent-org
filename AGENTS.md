@@ -37,10 +37,20 @@ Phase 0C permits only the controlled Hermes and Telegram bridge:
 
 Phase 0E changes the direction from foundation-only to personal autonomy prep:
 
+- Build capability-first controls. Do not add blanket denials when sandboxing, audit, typed tools, or approval tiers can let useful work proceed.
 - Add tool execution behind `org-control`, not directly from free-form chat.
 - Prefer cheap local models and free local tooling.
 - Permit browser and account automation only through explicit tool policies, audit records, and action budgets.
 - Keep purchases, financial actions, public posts, irreversible deletes, and messages to real people behind approval until the exact workflow is promoted.
+- Keep damage-prevention boundaries: no secret leakage, illegal activity, spam, CAPTCHA or ban bypass, malware, account destruction, or financial loss.
+
+Phase 0O permits useful public-web browsing:
+
+- Run browser automation in a separate local worker service.
+- Permit autonomous public `http` and `https` navigation and reading.
+- Keep local, private, link-local, and reserved network targets blocked from the browser worker.
+- Do not pass org-control or human approval tokens into the browser worker.
+- Keep state-changing browser operations behind the action ledger and risk-based promotion.
 
 Phase 0H permits local reboot-resilience automation only:
 

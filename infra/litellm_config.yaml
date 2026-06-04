@@ -1,7 +1,7 @@
 model_list:
   - model_name: agentorg-default
     litellm_params:
-      model: ollama_chat/qwen3:8b
+      model: os.environ/LITELLM_DEFAULT_MODEL
       api_base: os.environ/OLLAMA_API_BASE
       api_key: local-ollama-placeholder
     model_info:
@@ -9,7 +9,7 @@ model_list:
       source: local
   - model_name: agentorg-reason
     litellm_params:
-      model: ollama_chat/deepseek-r1:8b
+      model: os.environ/LITELLM_REASON_MODEL
       api_base: os.environ/OLLAMA_API_BASE
       api_key: local-ollama-placeholder
     model_info:
@@ -17,7 +17,24 @@ model_list:
       source: local
   - model_name: agentorg-code
     litellm_params:
-      model: ollama_chat/qwen2.5-coder:7b
+      model: os.environ/LITELLM_CODE_MODEL
+      api_base: os.environ/OLLAMA_API_BASE
+      api_key: local-ollama-placeholder
+    model_info:
+      mode: chat
+      source: local
+  - model_name: agentorg-uncensored
+    litellm_params:
+      model: os.environ/LITELLM_UNCENSORED_MODEL
+      api_base: os.environ/OLLAMA_API_BASE
+      api_key: local-ollama-placeholder
+    model_info:
+      mode: chat
+      source: local
+      boundary: legal-adult-and-creative-only
+  - model_name: agentorg-fast-router
+    litellm_params:
+      model: os.environ/LITELLM_FAST_ROUTER_MODEL
       api_base: os.environ/OLLAMA_API_BASE
       api_key: local-ollama-placeholder
     model_info:

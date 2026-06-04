@@ -1195,7 +1195,8 @@ select:focus {
 
 .status-pill.error,
 .status-pill.rejected,
-.status-pill.blocked {
+.status-pill.blocked,
+.status-pill.failed {
   border-color: #fca5a5;
   background: var(--red-soft);
   color: var(--red);

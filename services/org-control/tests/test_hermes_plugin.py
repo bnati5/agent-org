@@ -124,6 +124,18 @@ def test_telegram_tool_guard_allows_agentorg_request():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_browse():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_browse",
+        args={"url": "https://example.test/"},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_tool_guard_does_not_block_non_telegram_context():
     plugin = load_plugin()
 
@@ -134,6 +146,27 @@ def test_tool_guard_does_not_block_non_telegram_context():
     )
 
     assert decision is None
+
+
+def test_register_includes_agentorg_browse_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    browse = next(tool for tool in tools if tool["name"] == "agentorg_browse")
+    assert browse["schema"]["parameters"]["required"] == ["url"]
+    assert browse["handler"] is plugin._handle_agentorg_browse
 
 
 # Phase 0F: action approval command tests
@@ -160,6 +193,26 @@ _SAMPLE_APPROVED_ACTION = {
     **_SAMPLE_PROPOSED_ACTION,
     "status": "approved",
     "decision": {"allowed": True, "reason": "approved via telegram", "required_approval_level": None},
+}
+
+_SAMPLE_AUTO_APPROVED_BROWSE_ACTION = {
+    **_SAMPLE_APPROVED_ACTION,
+    "action_id": "dddddddd-0000-0000-0000-000000000004",
+    "target": "https://example.test/start",
+    "description": "Read this URL through org-control.",
+    "decision": {"allowed": True, "reason": "safe URL auto-approved", "required_approval_level": None},
+}
+
+_SAMPLE_EXECUTED_BROWSE_RESULT = {
+    "action": {
+        **_SAMPLE_AUTO_APPROVED_BROWSE_ACTION,
+        "status": "executed",
+    },
+    "output": {
+        "title": "Example Page",
+        "text": "Readable page text",
+        "final_url": "https://example.test/final",
+    },
 }
 
 _SAMPLE_EXECUTED_RESULT = {
@@ -236,6 +289,123 @@ def test_org_propose_missing_args_returns_usage():
     result = plugin._handle_org_command("propose browser_read")
 
     assert "usage" in result.lower()
+
+
+def test_org_browse_subcommand_executes_auto_approved_browser_read(monkeypatch):
+    plugin = load_plugin()
+    captured = []
+
+    def fake_urlopen(request, timeout):
+        captured.append(
+            {
+                "url": request.full_url,
+                "payload": json.loads(request.data.decode("utf-8")),
+            }
+        )
+        if request.full_url.endswith("/v1/actions/propose"):
+            return FakeResponse(_SAMPLE_AUTO_APPROVED_BROWSE_ACTION)
+        return FakeResponse(_SAMPLE_EXECUTED_BROWSE_RESULT)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("browse https://example.test/start")
+
+    assert [call["url"] for call in captured] == [
+        "http://127.0.0.1:8000/v1/actions/propose",
+        "http://127.0.0.1:8000/v1/actions/dddddddd-0000-0000-0000-000000000004/execute",
+    ]
+    assert captured[0]["payload"]["action_type"] == "browser_read"
+    assert captured[0]["payload"]["target"] == "https://example.test/start"
+    assert captured[1]["payload"] == {"actor": "hermes"}
+    assert "title: Example Page" in result
+    assert "final_url: https://example.test/final" in result
+    assert "Readable page text" in result
+
+
+def test_org_browse_subcommand_leaves_non_auto_approved_action_pending(monkeypatch):
+    plugin = load_plugin()
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(request.full_url)
+        return FakeResponse(
+            {
+                **_SAMPLE_PROPOSED_ACTION,
+                "action_id": "eeeeeeee-0000-0000-0000-000000000005",
+                "target": "https://example.test/review",
+                "decision": {
+                    "allowed": True,
+                    "reason": "browser read requires supervised approval",
+                    "required_approval_level": "human",
+                },
+            }
+        )
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("browse https://example.test/review")
+
+    assert calls == ["http://127.0.0.1:8000/v1/actions/propose"]
+    assert "browse proposed [eeeeeeee]" in result
+    assert "status: proposed" in result
+    assert "/org approve eeeeeeee-0000-0000-0000-000000000005" in result
+
+
+def test_agentorg_browse_tool_returns_bounded_redacted_output(monkeypatch):
+    plugin = load_plugin()
+    long_secret_text = f"token={'x' * 64} {'a' * (plugin.SAFE_BROWSE_TEXT_LIMIT + 20)}"
+    executed = {
+        **_SAMPLE_EXECUTED_BROWSE_RESULT,
+        "output": {
+            "title": f"password={'y' * 64}",
+            "text": long_secret_text,
+            "url": f"https://example.test/final?api_key={'z' * 64}",
+        },
+    }
+    monkeypatch.setattr(
+        plugin.urllib.request,
+        "urlopen",
+        make_urlopen_sequence(_SAMPLE_AUTO_APPROVED_BROWSE_ACTION, executed),
+    )
+
+    result = json.loads(plugin._handle_agentorg_browse({"url": "https://example.test/start"}))
+    output = result["response"]["output"]
+
+    assert result["success"] is True
+    assert output["title"] == "[redacted]"
+    assert output["final_url"] == "https://example.test/final?[redacted]"
+    assert output["text"].startswith("[redacted] ")
+    assert output["text"].endswith("...")
+    assert len(output["text"]) == plugin.SAFE_BROWSE_TEXT_LIMIT
+    assert "x" * 64 not in json.dumps(result)
+    assert "y" * 64 not in json.dumps(result)
+    assert "z" * 64 not in json.dumps(result)
+
+
+def test_org_browse_subcommand_formats_browser_worker_error_safely(monkeypatch):
+    plugin = load_plugin()
+    executed = {
+        **_SAMPLE_EXECUTED_BROWSE_RESULT,
+        "action": _SAMPLE_AUTO_APPROVED_BROWSE_ACTION,
+        "output": {"error": f"token={'x' * 64} worker unavailable"},
+    }
+    monkeypatch.setattr(
+        plugin.urllib.request,
+        "urlopen",
+        make_urlopen_sequence(_SAMPLE_AUTO_APPROVED_BROWSE_ACTION, executed),
+    )
+
+    result = plugin._handle_org_command("browse https://example.test/start")
+
+    assert result == "browse failed: [redacted] worker unavailable"
+
+
+def test_org_browse_subcommand_returns_usage_without_url():
+    plugin = load_plugin()
+
+    result = plugin._handle_org_command("browse")
+
+    assert "usage: /org browse <url>" in result
 
 
 def test_org_remember_subcommand_stores_shared_memory(monkeypatch):

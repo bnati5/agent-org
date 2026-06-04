@@ -39,7 +39,9 @@ jobs:
         uses: astral-sh/setup-uv@v8.1.0
         with:
           enable-cache: true
-          cache-dependency-glob: services/org-control/uv.lock
+          cache-dependency-glob: |
+            services/org-control/uv.lock
+            services/browser-worker/uv.lock
 
       - name: Install shell dependencies
         run: |
@@ -48,6 +50,10 @@ jobs:
 
       - name: Run Python tests
         working-directory: services/org-control
+        run: uv run --frozen --extra dev pytest
+
+      - name: Run browser-worker tests
+        working-directory: services/browser-worker
         run: uv run --frozen --extra dev pytest
 
       - name: Scan for em dashes
@@ -97,8 +103,8 @@ jobs:
       - name: Validate Compose file
         run: docker compose config
 
-      - name: Build org-control image
-        run: docker compose build org-control
+      - name: Build service images
+        run: docker compose build org-control browser-worker
 
       - name: Start local stack
         run: docker compose up -d --build
@@ -115,6 +121,19 @@ jobs:
           docker compose ps
           docker compose logs --tail=120 org-control
           exit 1
+
+      - name: Verify browser-worker health inside Compose
+        shell: bash
+        run: |
+          docker compose exec -T browser-worker python - <<'PY'
+          import json
+          import urllib.request
+
+          with urllib.request.urlopen("http://127.0.0.1:8100/health", timeout=5) as response:
+              payload = json.loads(response.read().decode("utf-8"))
+          if payload.get("status") != "ok":
+              raise SystemExit("browser-worker health check failed")
+          PY
 
       - name: Wait for Control Room page
         shell: bash
@@ -138,7 +157,13 @@ jobs:
             throw "No Docker Compose services returned"
           }
           foreach ($service in @($services)) {
+            if ($null -eq $service.Publishers) {
+              continue
+            }
             foreach ($publisher in @($service.Publishers)) {
+              if (-not $publisher.PublishedPort) {
+                continue
+              }
               if ($publisher.URL -ne "127.0.0.1") {
                 throw "Service $($service.Service) publishes $($publisher.PublishedPort) on $($publisher.URL), expected 127.0.0.1"
               }
@@ -166,6 +191,7 @@ jobs:
           models = get_json("http://127.0.0.1:8000/v1/models")
           model_ids = {model["id"] for model in models}
           expected = {"agentorg-default", "agentorg-reason", "agentorg-code"}
+          expected.update({"agentorg-uncensored", "agentorg-fast-router"})
           missing = expected - model_ids
           if missing:
               raise SystemExit(f"missing model aliases: {sorted(missing)}")
