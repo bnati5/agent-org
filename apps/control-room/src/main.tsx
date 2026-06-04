@@ -47,7 +47,7 @@ type PolicyDecision = {
   required_approval_level: string | null;
 };
 
-type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked";
+type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked" | "failed";
 type ActionRisk = "low" | "medium" | "high";
 type ActionType = "browser_read" | "browser_write" | "account_create" | "message_send";
 
@@ -257,11 +257,11 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
   },
   {
     label: "Read website",
-    hint: "Needs review",
+    hint: "Auto public read",
     action_type: "browser_read",
-    target: "https://example.com",
-    description: "Read this public page and summarize what matters.",
-    risk: "medium",
+    target: "https://www.iana.org/",
+    description: "Read this public page now and capture the useful visible content.",
+    risk: "low",
   },
   {
     label: "Create account draft",
@@ -352,8 +352,12 @@ function formatActionResult(result: Record<string, unknown> | null) {
 
   const title = typeof result.title === "string" ? result.title : "";
   const text = typeof result.text === "string" ? result.text : "";
-  const url = typeof result.url === "string" ? result.url : "";
-  const parts = [title, text, url].filter(Boolean);
+  const finalUrl = typeof result.final_url === "string" ? result.final_url : "";
+  const url = typeof result.url === "string" ? result.url : finalUrl;
+  const statusCode = typeof result.status_code === "number" ? `status ${result.status_code}` : "";
+  const truncated = result.truncated === true ? "truncated output" : "";
+  const error = typeof result.error === "string" ? result.error : "";
+  const parts = [title, statusCode, truncated, url, text, error].filter(Boolean);
   if (parts.length > 0) {
     return parts.join("\n");
   }
@@ -370,6 +374,9 @@ function queueLabel(status: ActionStatus) {
   }
   if (status === "executed") {
     return "Done";
+  }
+  if (status === "failed") {
+    return "Failed";
   }
   return "Closed";
 }
@@ -535,9 +542,10 @@ function deriveRequestStages(item: WorkItem): Stage[] {
 
 function deriveActionStages(action: ActionRecord): Stage[] {
   const proposed = Boolean(action.created_at);
-  const approved = action.status === "approved" || action.status === "executed";
+  const approved = action.status === "approved" || action.status === "executed" || action.status === "failed";
   const executed = action.status === "executed";
-  const blocked = action.status === "blocked" || action.status === "rejected";
+  const failed = action.status === "failed";
+  const blocked = action.status === "blocked" || action.status === "rejected" || failed;
 
   return [
     {
@@ -562,7 +570,7 @@ function deriveActionStages(action: ActionRecord): Stage[] {
       key: "execution",
       label: "Execution",
       state: executed ? "complete" : action.status === "approved" ? "active" : blocked ? "blocked" : "waiting",
-      detail: executed ? "Execution result is available." : "Runs only after approval.",
+      detail: executed ? "Execution result is available." : failed ? "Execution failed. See the result and audit." : "Runs only after approval.",
     },
   ];
 }
@@ -1030,7 +1038,7 @@ function ActionQueue({
               <span className="target-line">{action.target}</span>
               <div className="queue-meta">
                 <span className={`status-pill ${action.risk}`}>risk {action.risk}</span>
-                <span>{action.decision.required_approval_level || "standard approval"}</span>
+                <span>{action.decision.required_approval_level || (action.status === "approved" ? "auto-approved" : "no approval needed")}</span>
               </div>
               <div className="reason-box compact">{action.decision.reason}</div>
               <div className="queue-buttons">
@@ -1443,7 +1451,14 @@ function deriveOutcomes(workItems: WorkItem[], actions: ActionRecord[]): Outcome
     }));
 
   const actionOutcomes = actions
-    .filter((action) => action.status === "executed" || action.status === "approved" || action.status === "rejected" || action.status === "blocked")
+    .filter(
+      (action) =>
+        action.status === "executed" ||
+        action.status === "approved" ||
+        action.status === "rejected" ||
+        action.status === "blocked" ||
+        action.status === "failed",
+    )
     .map((action) => {
       const resultText = formatActionResult(action.result);
       const detail = resultText || action.decision.reason;
@@ -1816,6 +1831,7 @@ function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
     rejected: 0,
     executed: 0,
     blocked: 0,
+    failed: 0,
   };
   for (const action of actions) {
     next[action.status] += 1;
@@ -2025,12 +2041,20 @@ function App() {
           risk: form.risk,
         }),
       });
-      setSelectedAction(action);
+      let nextAction = action;
+      if (action.status === "approved" && action.action_type === "browser_read") {
+        const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {
+          method: "POST",
+          body: JSON.stringify({ actor: "control_room" }),
+        });
+        nextAction = executed.action;
+      }
+      setSelectedAction(nextAction);
       setSelectedWorkId("");
-      setAuditRequestId(action.request_id);
-      setNotice(`${statusText(action.status)} ${shortId(action.action_id)}.`);
+      setAuditRequestId(nextAction.request_id);
+      setNotice(`${statusText(nextAction.status)} ${shortId(nextAction.action_id)}.`);
       await refreshActions();
-      await loadAuditFor(action.request_id, false);
+      await loadAuditFor(nextAction.request_id, false);
     } catch (error) {
       handleApiError(error);
     } finally {

@@ -39,6 +39,16 @@ Invoke-Step "Python tests" {
     }
 }
 
+Invoke-Step "Browser worker tests" {
+    Push-Location "services/browser-worker"
+    try {
+        uv run --extra dev pytest
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 Invoke-Step "Control Room frontend checks" {
     Push-Location "apps/control-room"
     try {
@@ -117,7 +127,13 @@ Invoke-Step "Container health and port bindings" {
         Fail "No Docker Compose services returned"
     }
     foreach ($service in @($services)) {
+        if ($null -eq $service.Publishers) {
+            continue
+        }
         foreach ($publisher in @($service.Publishers)) {
+            if (-not $publisher.PublishedPort) {
+                continue
+            }
             if ($publisher.URL -ne "127.0.0.1") {
                 Fail "Service $($service.Service) publishes $($publisher.PublishedPort) on $($publisher.URL), expected 127.0.0.1"
             }
@@ -152,6 +168,13 @@ Invoke-Step "API smoke tests" {
             Fail "Missing model alias $expected"
         }
     }
+    foreach ($expected in @("agentorg-uncensored", "agentorg-fast-router")) {
+        if ($modelIds -notcontains $expected) {
+            Fail "Missing model alias $expected"
+        }
+    }
+
+    docker compose exec -T browser-worker python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
 
     $memory = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/memory" -Headers $headers -TimeoutSec 5
     if ($memory.PSObject.Properties.Name -notcontains "entries") {

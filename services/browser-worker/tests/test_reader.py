@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from browser_worker.config import Settings
+from browser_worker.reader import BrowserReadTimeout, BrowserReader
+from browser_worker.security import UrlPolicy, UrlPolicyError
+
+PUBLIC_IP = "93.184.216.34"
+
+
+async def resolver(hostname: str, port: int) -> list[str]:
+    if hostname == "private.example":
+        return ["10.0.0.8"]
+    return [PUBLIC_IP]
+
+
+@dataclass
+class FakeRequest:
+    url: str
+    method: str = "GET"
+
+
+class FakeRoute:
+    def __init__(self, request: FakeRequest) -> None:
+        self.request = request
+        self.action: tuple[str, str | None] | None = None
+
+    async def abort(self, error_code: str) -> None:
+        self.action = ("abort", error_code)
+
+    async def continue_(self) -> None:
+        self.action = ("continue", None)
+
+
+class FakeDownload:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    async def cancel(self) -> None:
+        self.cancelled = True
+
+
+class FakeWebSocket:
+    def __init__(self) -> None:
+        self.closed: tuple[int, str] | None = None
+
+    async def close(self, code: int, reason: str) -> None:
+        self.closed = (code, reason)
+
+
+class FakeLocator:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def inner_text(self, timeout: int) -> str:
+        return self.text
+
+
+class FakeResponse:
+    status = 206
+
+
+class FakePage:
+    def __init__(
+        self,
+        context: FakeContext,
+        final_url: str = "https://public.example/final",
+        delay_seconds: float = 0,
+    ) -> None:
+        self.context = context
+        self.url = final_url
+        self.delay_seconds = delay_seconds
+        self.events: dict[str, Any] = {}
+        self.routes: list[FakeRoute] = []
+
+    def on(self, event: str, handler: Any) -> None:
+        self.events[event] = handler
+
+    async def goto(self, url: str, wait_until: str, timeout: int) -> FakeResponse:
+        if self.delay_seconds:
+            await asyncio.sleep(self.delay_seconds)
+        for request in (
+            FakeRequest(url),
+            FakeRequest("https://public.example/script.js"),
+            FakeRequest("http://private.example/metadata"),
+            FakeRequest("https://public.example/beacon", method="POST"),
+        ):
+            route = FakeRoute(request)
+            await self.context.route_handler(route)
+            self.routes.append(route)
+        return FakeResponse()
+
+    async def title(self) -> str:
+        return "Long page title"
+
+    def locator(self, selector: str) -> FakeLocator:
+        assert selector == "body"
+        return FakeLocator("Visible text that is intentionally long")
+
+    async def screenshot(self, **kwargs: Any) -> bytes:
+        return b"jpeg-bytes"
+
+
+class FakeContext:
+    def __init__(self, page_delay_seconds: float = 0) -> None:
+        self.page_delay_seconds = page_delay_seconds
+        self.page: FakePage | None = None
+        self.route_handler: Any = None
+        self.websocket_handler: Any = None
+        self.page_handler: Any = None
+        self.closed = False
+
+    async def route(self, pattern: str, handler: Any) -> None:
+        assert pattern == "**/*"
+        self.route_handler = handler
+
+    async def route_web_socket(self, pattern: str, handler: Any) -> None:
+        assert pattern == "**/*"
+        self.websocket_handler = handler
+
+    def on(self, event: str, handler: Any) -> None:
+        assert event == "page"
+        self.page_handler = handler
+
+    async def new_page(self) -> FakePage:
+        self.page = FakePage(self, delay_seconds=self.page_delay_seconds)
+        return self.page
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeBrowser:
+    def __init__(self, page_delay_seconds: float = 0) -> None:
+        self.page_delay_seconds = page_delay_seconds
+        self.contexts: list[FakeContext] = []
+        self.context_kwargs: list[dict[str, Any]] = []
+
+    async def new_context(self, **kwargs: Any) -> FakeContext:
+        self.context_kwargs.append(kwargs)
+        context = FakeContext(page_delay_seconds=self.page_delay_seconds)
+        self.contexts.append(context)
+        return context
+
+
+def test_read_isolates_context_blocks_unsafe_requests_and_bounds_output() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        settings = Settings(max_title_chars=4, max_url_chars=4_096, max_text_chars=12)
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        result = await reader.read("https://public.example/start")
+        context = browser.contexts[0]
+        assert context.page is not None
+
+        assert browser.context_kwargs == [{"accept_downloads": False, "service_workers": "block"}]
+        assert [route.action for route in context.page.routes] == [
+            ("continue", None),
+            ("continue", None),
+            ("abort", "blockedbyclient"),
+            ("abort", "blockedbyclient"),
+        ]
+        assert result.title == "Long"
+        assert result.text == "Visible text"
+        assert result.final_url == "https://public.example/final"
+        assert result.status_code == 206
+        assert result.truncated is True
+        assert context.closed is True
+
+        websocket = FakeWebSocket()
+        await context.websocket_handler(websocket)
+        assert websocket.closed == (1008, "WebSockets are disabled")
+
+        download = FakeDownload()
+        context.page.events["download"](download)
+        await asyncio.sleep(0)
+        assert download.cancelled is True
+
+    asyncio.run(run())
+
+
+def test_read_can_return_bounded_screenshot() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        result = await reader.read("https://public.example/screenshot", include_screenshot=True)
+
+        assert result.screenshot_mime == "image/jpeg"
+        assert result.screenshot_base64 == "anBlZy1ieXRlcw=="
+
+    asyncio.run(run())
+
+
+def test_read_creates_a_fresh_context_for_each_request() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        await reader.read("https://public.example/one")
+        await reader.read("https://public.example/two")
+
+        assert len(browser.contexts) == 2
+        assert all(context.closed for context in browser.contexts)
+
+    asyncio.run(run())
+
+
+def test_read_rejects_unsafe_input_before_creating_context() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        with pytest.raises(UrlPolicyError):
+            await reader.read("http://127.0.0.1/private")
+
+        assert browser.contexts == []
+
+    asyncio.run(run())
+
+
+def test_read_timeout_closes_context() -> None:
+    async def run() -> None:
+        browser = FakeBrowser(page_delay_seconds=0.05)
+        reader = BrowserReader(
+            browser,
+            Settings(request_timeout_seconds=0.01),
+            policy=UrlPolicy(resolver=resolver),
+        )
+
+        with pytest.raises(BrowserReadTimeout):
+            await reader.read("https://public.example/slow")
+
+        assert browser.contexts[0].closed is True
+
+    asyncio.run(run())
+
+
+def test_initial_dns_resolution_is_covered_by_request_timeout() -> None:
+    async def run() -> None:
+        async def slow_resolver(hostname: str, port: int) -> list[str]:
+            await asyncio.sleep(0.05)
+            return [PUBLIC_IP]
+
+        browser = FakeBrowser()
+        reader = BrowserReader(
+            browser,
+            Settings(request_timeout_seconds=0.01),
+            policy=UrlPolicy(resolver=slow_resolver),
+        )
+
+        with pytest.raises(BrowserReadTimeout):
+            await reader.read("https://public.example/slow-dns")
+
+        assert browser.contexts == []
+
+    asyncio.run(run())

@@ -13,6 +13,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
 - Local Control Room web UI for chat, dashboards, action creation, approvals, repair hints, and audit review.
 - Shared Hermes-compatible persistent memory across Telegram and Control Room.
+- Isolated Playwright browser worker for autonomous public-web reads.
 
 ## What does not run yet
 
@@ -228,7 +229,9 @@ Current Control Room workflow:
 
 ## Autonomy Direction
 
-This is a personal-use system. Phase 0E moves toward practical autonomy: browser workflows, account workflows, replies, and repeatable tasks. The route is not to open every Hermes tool to Telegram. The route is to put tools behind `org-control`, audit every external write, and promote task classes from draft to supervised action to bounded autonomous execution.
+This is a personal-use system. The direction is capability-first, not blocker-first. The agent organization should browse the public web, discover opportunities, inspect open-source tools, draft account and browser workflows, and improve itself through branches, PRs, tests, and handoff notes.
+
+The rule is not "deny useful work." The rule is "route useful work through `org-control` with the right damage-prevention controls." The system must not leak secrets, perform illegal activity, create spam, bypass CAPTCHAs or bans, move money, destroy accounts, or send real-person messages without the required approval tier. Everything else should be made possible through sandboxing, audit, bounded execution, and workflow promotion.
 
 See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
@@ -241,8 +244,16 @@ Phase 0E now includes the first action ledger endpoints:
 - `POST /v1/actions/{action_id}/reject`
 - `POST /v1/actions/{action_id}/execute`
 
-Only `browser_read` against `agent-org://local-test-page` has an executor. Higher-risk actions can be proposed and audited, but execution stays blocked until a later tool executor is added.
+`browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. Higher-risk actions such as browser writes, account creation, and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
 Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions. Hermes reads this as `AGENT_ORG_CONTROL_HUMAN_TOKEN`, which `scripts\setup-org-control-token.ps1 -MirrorToHermes` mirrors into WSL2 without printing it.
+
+Use public browsing from Telegram:
+
+```text
+/org browse https://www.iana.org/
+```
+
+Use public browsing from the Control Room by opening `Tools`, choosing `Read website`, and entering the URL.
 
 ## Example request
 

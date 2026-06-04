@@ -123,3 +123,17 @@ Sources checked:
 Source checked:
 
 - https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md
+
+## Phase 0O public-web browser source refresh
+
+- Playwright publishes a pinned Python Docker image with browser binaries and system dependencies. The Python package is still installed separately.
+- Playwright warns that its Docker image is not recommended for visiting untrusted websites as root. For crawling and scraping it recommends a separate user and a seccomp profile.
+- Playwright recommends `--init` to avoid zombie processes and `--ipc=host` for Chromium stability.
+- Playwright browser contexts provide isolated, incognito-like sessions with separate cookies and local storage.
+- Agent Org therefore runs a separate internal-only browser worker container under `pwuser`, gives it no control-plane tokens, uses a fresh browser context per read, and blocks private-network requests.
+
+Sources checked:
+
+- https://playwright.dev/python/docs/docker
+- https://playwright.dev/python/docs/browser-contexts
+- https://playwright.dev/python/docs/browsers

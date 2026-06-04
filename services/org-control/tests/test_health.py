@@ -35,4 +35,6 @@ def test_models_returns_aliases(tmp_path):
         "agentorg-default",
         "agentorg-reason",
         "agentorg-code",
+        "agentorg-uncensored",
+        "agentorg-fast-router",
     ]

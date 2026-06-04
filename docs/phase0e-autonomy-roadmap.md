@@ -68,7 +68,7 @@ Use the cheapest working path first:
 
 1. Hermes native Windows browser tool when native Windows Hermes is the active runtime.
 2. WSL2 Hermes plus `chrome-devtools-mcp` bridge to Windows Chrome when staying in WSL2.
-3. A dedicated Playwright worker later for repeatable browser workflows.
+3. A dedicated Playwright worker for repeatable browser workflows.
 
 For Playwright, use a separate persistent browser profile. Do not point automation at the default Chrome profile.
 
@@ -112,14 +112,20 @@ The first Phase 0E slice adds an action ledger to `org-control`:
 - `POST /v1/actions/{action_id}/reject`
 - `POST /v1/actions/{action_id}/execute`
 
-The only executable action is:
+The first executable action was:
 
 ```text
 action_type=browser_read
 target=agent-org://local-test-page
 ```
 
-That action returns deterministic local test-page content. It proves the policy, audit, persistence, and execution shape without granting real browser or website access yet. `browser_write`, `account_create`, and `message_send` can be proposed and audited, but execution is blocked until dedicated executors are added.
+That action returns deterministic local test-page content. It proves the policy, audit, persistence, and execution shape.
+
+## Implemented public-web slice
+
+Phase 0O adds a dedicated Playwright browser worker. Public `http` and `https` reads are auto-approved and execute without human approval. The worker runs in a separate container, receives no control-plane tokens, rejects private-network targets, blocks downloads, creates isolated browser contexts, and returns bounded visible text with an optional bounded screenshot artifact.
+
+`browser_write`, `account_create`, and `message_send` can still be proposed and audited, but execution remains blocked until dedicated executors and workflow budgets are added.
 
 Approval is intentionally separate from gateway access. `/v1/actions/{action_id}/approve` requires `X-Agent-Org-Human-Token`, backed by `HUMAN_APPROVAL_TOKEN`. The normal Hermes gateway token cannot approve actions by itself.
 

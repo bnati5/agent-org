@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from org_control.audit import AuditLogger, redact_text, redact_value, summarize_message
+from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
 from org_control.models import (
     ActionDecisionRequest,
@@ -25,6 +28,12 @@ LOCAL_TEST_PAGE_OUTPUT = {
     "url": "agent-org://local-test-page",
 }
 SECRET_KEY_PARTS = ("token", "secret", "password", "credential", "api_key", "apikey")
+ACTION_RISK = {
+    "browser_read": "low",
+    "browser_write": "medium",
+    "account_create": "medium",
+    "message_send": "medium",
+}
 
 
 def _redact_action_value(value):
@@ -44,9 +53,10 @@ def _redact_action_value(value):
 
 
 class ActionLedger:
-    def __init__(self, settings: Settings, audit: AuditLogger):
+    def __init__(self, settings: Settings, audit: AuditLogger, browser: BrowserExecutor | None = None):
         self.action_dir = settings.action_dir
         self.audit = audit
+        self.browser = browser or BrowserExecutor(settings)
 
     def _safe_action_id(self, action_id: str) -> str | None:
         try:
@@ -70,7 +80,11 @@ class ActionLedger:
             }
         )
         self.action_dir.mkdir(parents=True, exist_ok=True)
-        self._path_for(safe_action.action_id).write_text(safe_action.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        target = self._path_for(safe_action.action_id)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.action_dir, delete=False) as handle:
+            handle.write(safe_action.model_dump_json(indent=2) + "\n")
+            temp_path = Path(handle.name)
+        os.replace(temp_path, target)
         return safe_action
 
     def _audit(
@@ -108,18 +122,24 @@ class ActionLedger:
         now = datetime.now(UTC)
         decision = evaluate_action_proposal(request)
         request_id = request.request_id or str(uuid4())
+        if not decision.allowed:
+            status = "blocked"
+        elif decision.required_approval_level is None:
+            status = "approved"
+        else:
+            status = "proposed"
         action = ActionRecord(
             action_id=str(uuid4()),
             request_id=request_id,
             created_at=now,
             updated_at=now,
-            status="proposed" if decision.allowed else "blocked",
+            status=status,
             proposer=request.proposer,
             department=request.department,
             action_type=request.action_type,
             target=request.target,
             description=request.description,
-            risk=request.risk,
+            risk=ACTION_RISK.get(request.action_type, "high"),
             decision=decision,
             payload=request.payload,
             result=None,
@@ -127,7 +147,11 @@ class ActionLedger:
         action = self._write(action)
         self._audit(
             action=action,
-            event_type="action_proposed" if decision.allowed else "policy_block",
+            event_type="action_auto_approved"
+            if decision.allowed and decision.required_approval_level is None
+            else "action_proposed"
+            if decision.allowed
+            else "policy_block",
             allowed=decision.allowed,
             reason=decision.reason,
             actor=request.proposer,
@@ -218,7 +242,38 @@ class ActionLedger:
             self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
             return ActionExecuteResponse(action=error_action, output=None)
 
-        output = LOCAL_TEST_PAGE_OUTPUT if not request.dry_run else {"dry_run": True, **LOCAL_TEST_PAGE_OUTPUT}
+        if action.action_type == "browser_read" and action.target == "agent-org://local-test-page":
+            output = LOCAL_TEST_PAGE_OUTPUT
+        elif action.action_type == "browser_read":
+            if request.dry_run:
+                output = {"dry_run": True, "url": action.target, "executor": "browser-worker"}
+            else:
+                try:
+                    output = self.browser.read_public_url(
+                        action.target,
+                        include_screenshot=bool(action.payload.get("include_screenshot", False)),
+                    )
+                except BrowserExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        else:
+            output = {"error": "action executor is not implemented"}
+        if request.dry_run:
+            output = {"dry_run": True, **output}
         if request.dry_run:
             self._audit(action=action, event_type="action_dry_run", allowed=True, reason=decision.reason, actor=request.actor)
             return ActionExecuteResponse(action=action, output=output)

@@ -45,6 +45,8 @@ def test_v1_endpoint_accepts_correct_gateway_token(tmp_path):
         "agentorg-default",
         "agentorg-reason",
         "agentorg-code",
+        "agentorg-uncensored",
+        "agentorg-fast-router",
     ]
 
 

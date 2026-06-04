@@ -12,6 +12,12 @@ services:
       ACTION_DIR: /app/runtime/actions
       MEMORY_DIR: /app/runtime/memory
       LITELLM_BASE_URL: http://litellm:4000/v1
+      BROWSER_WORKER_URL: http://browser-worker:8100
+      ORG_CONTROL_DEFAULT_MODEL: ${ORG_CONTROL_DEFAULT_MODEL:-agentorg-default}
+      ORG_CONTROL_REASON_MODEL: ${ORG_CONTROL_REASON_MODEL:-agentorg-reason}
+      ORG_CONTROL_CODE_MODEL: ${ORG_CONTROL_CODE_MODEL:-agentorg-code}
+      ORG_CONTROL_UNCENSORED_MODEL: ${ORG_CONTROL_UNCENSORED_MODEL:-agentorg-uncensored}
+      ORG_CONTROL_FAST_ROUTER_MODEL: ${ORG_CONTROL_FAST_ROUTER_MODEL:-agentorg-fast-router}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -21,6 +27,8 @@ services:
     depends_on:
       litellm:
         condition: service_healthy
+      browser-worker:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)\""]
       interval: 15s
@@ -28,11 +36,36 @@ services:
       retries: 10
       start_period: 10s
 
+  browser-worker:
+    build:
+      context: ./services/browser-worker
+    restart: unless-stopped
+    init: true
+    shm_size: "1gb"
+    cap_drop:
+      - ALL
+    security_opt:
+      - seccomp=./services/browser-worker/seccomp_profile.json
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   litellm:
     image: ghcr.io/berriai/litellm@sha256:29252f25ed1b538d44f6b76ec97412c5537a180b39ede744b9f3e86ffdd278f5
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+      LITELLM_DEFAULT_MODEL: ${LITELLM_DEFAULT_MODEL:-ollama_chat/qwen3:8b}
+      LITELLM_REASON_MODEL: ${LITELLM_REASON_MODEL:-ollama_chat/deepseek-r1:8b}
+      LITELLM_CODE_MODEL: ${LITELLM_CODE_MODEL:-ollama_chat/qwen2.5-coder:7b}
+      LITELLM_UNCENSORED_MODEL: ${LITELLM_UNCENSORED_MODEL:-ollama_chat/dolphin3:8b}
+      LITELLM_FAST_ROUTER_MODEL: ${LITELLM_FAST_ROUTER_MODEL:-ollama_chat/gemma3:4b}
     command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
     volumes:
       - ./infra/litellm_config.yaml:/app/config.yaml:ro
