@@ -169,3 +169,16 @@ Sources checked:
 - Model cleanup belongs in `org-control`, not the worker, because the worker must not receive model keys, gateway tokens, human approval tokens, repo mounts, or private files.
 - `web_scrape` is low-risk and auto-approved only for public `http` and `https` targets. Private-network and localhost targets remain blocked.
 - App-level URL validation blocks obvious SSRF paths and all browser requests pass through the guard, but DNS rebinding is still a residual risk. Phase 1D should add container-level egress proxy or firewall hardening before account workflows or wider browser-write sessions.
+
+## Phase 1D egress proxy hardening
+
+- Playwright Python supports per-context proxy settings through `browser.new_context(proxy={...})`, so the safest integration point is one browser-worker helper that creates every context with the same proxy option.
+- MDN documents `CONNECT` as the tunnel mechanism used by HTTP proxies for HTTPS and warns that CONNECT proxies should restrict safe targets and ports.
+- Agent Org adds a small internal `egress-proxy` service instead of a broad external proxy stack. It has no published host port, no repo mount, no secrets, and default allowed ports of `80` and `443`.
+- Browser-worker still performs initial, redirect, subresource, and final URL validation. The proxy repeats DNS and public-IP validation before opening outbound sockets.
+- This is enough for public opportunity discovery. Authenticated account workflows still need domain budgets, persistent automation profiles, and action-level approval policy.
+
+Sources checked:
+
+- https://playwright.dev/python/docs/api/class-browser
+- https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/CONNECT

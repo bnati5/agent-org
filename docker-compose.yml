@@ -44,11 +44,15 @@ services:
       context: ./services/browser-worker
     restart: unless-stopped
     environment:
+      BROWSER_EGRESS_PROXY_SERVER: http://egress-proxy:8899
       BROWSER_MAX_EXTRACT_TEXT_CHARS: ${BROWSER_MAX_EXTRACT_TEXT_CHARS:-45000}
       BROWSER_MAX_EXTRACT_MARKDOWN_CHARS: ${BROWSER_MAX_EXTRACT_MARKDOWN_CHARS:-45000}
       BROWSER_MAX_EXTRACT_LINKS: ${BROWSER_MAX_EXTRACT_LINKS:-50}
       BROWSER_MAX_EXTRACT_METADATA_FIELDS: ${BROWSER_MAX_EXTRACT_METADATA_FIELDS:-20}
       BROWSER_MAX_EXTRACT_METADATA_VALUE_CHARS: ${BROWSER_MAX_EXTRACT_METADATA_VALUE_CHARS:-512}
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
     init: true
     shm_size: "1gb"
     cap_drop:
@@ -62,6 +66,23 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+
+  egress-proxy:
+    build:
+      context: ./services/egress-proxy
+    restart: unless-stopped
+    environment:
+      EGRESS_PROXY_ALLOWED_PORTS: ${EGRESS_PROXY_ALLOWED_PORTS:-80,443}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8899/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   searxng:
     image: docker.io/searxng/searxng@sha256:e9f02371d94e8cdcc2231c8987d88794654416774e12e47e82ae43943a1baa5a

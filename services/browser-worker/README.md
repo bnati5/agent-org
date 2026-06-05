@@ -2,7 +2,8 @@
 
 Local-only FastAPI worker for bounded public-web reads with Playwright Chromium.
 The worker creates a fresh browser context for every request and does not need a
-published host port.
+published host port. In Docker, every browser context is routed through the
+internal `egress-proxy` service.
 
 ## API
 
@@ -38,8 +39,10 @@ permitted only inside the write window opened for one approved action, and the
 final URL is re-validated after the action runs.
 
 DNS validation in an application process is defense in depth, not a replacement
-for container-level egress controls. Deployments that browse hostile pages
-should also deny access to internal networks at the container or host firewall.
+for container-level egress controls. Agent Org now also routes browser contexts
+through `egress-proxy`, which repeats public-target validation before outbound
+sockets are opened. A host firewall would still be stronger, but the proxy is a
+pragmatic second enforcement point for the local personal stack.
 
 ## Container
 

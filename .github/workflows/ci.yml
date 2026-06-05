@@ -42,6 +42,7 @@ jobs:
           cache-dependency-glob: |
             services/org-control/uv.lock
             services/browser-worker/uv.lock
+            services/egress-proxy/uv.lock
 
       - name: Install shell dependencies
         run: |
@@ -54,6 +55,10 @@ jobs:
 
       - name: Run browser-worker tests
         working-directory: services/browser-worker
+        run: uv run --frozen --extra dev pytest
+
+      - name: Run egress-proxy tests
+        working-directory: services/egress-proxy
         run: uv run --frozen --extra dev pytest
 
       - name: Scan for em dashes
@@ -104,7 +109,7 @@ jobs:
         run: docker compose config
 
       - name: Build service images
-        run: docker compose build org-control browser-worker
+        run: docker compose build org-control browser-worker egress-proxy
 
       - name: Start local stack
         run: docker compose up -d --build
@@ -133,6 +138,36 @@ jobs:
               payload = json.loads(response.read().decode("utf-8"))
           if payload.get("status") != "ok":
               raise SystemExit("browser-worker health check failed")
+          PY
+
+      - name: Verify egress proxy health and blocked targets
+        shell: bash
+        run: |
+          docker compose exec -T egress-proxy python - <<'PY'
+          import json
+          import socket
+          import urllib.request
+
+          with urllib.request.urlopen("http://127.0.0.1:8899/health", timeout=5) as response:
+              payload = json.loads(response.read().decode("utf-8"))
+          if payload.get("status") != "ok":
+              raise SystemExit("egress proxy health check failed")
+
+          blocked = (
+              "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n",
+              "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+              "CONNECT 10.0.0.1:443 HTTP/1.1\r\nHost: 10.0.0.1:443\r\n\r\n",
+              "CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+              "CONNECT org-control:8000 HTTP/1.1\r\nHost: org-control:8000\r\n\r\n",
+              "CONNECT host.docker.internal:11434 HTTP/1.1\r\nHost: host.docker.internal:11434\r\n\r\n",
+              "CONNECT example.com:25 HTTP/1.1\r\nHost: example.com:25\r\n\r\n",
+          )
+          for raw in blocked:
+              with socket.create_connection(("127.0.0.1", 8899), timeout=5) as sock:
+                  sock.sendall(raw.encode("ascii"))
+                  proxy_response = sock.recv(256)
+              if b" 403 " not in proxy_response:
+                  raise SystemExit(f"egress proxy accepted blocked target: {raw!r}")
           PY
 
       - name: Verify SearXNG health inside Compose
@@ -223,6 +258,29 @@ jobs:
           except urllib.error.HTTPError as error:
               if error.code != 400:
                   raise
+
+          blocked_extract_targets = (
+              "http://127.0.0.1:8000/ready",
+              "http://localhost:8000/ready",
+              "http://host.docker.internal:8000/ready",
+              "http://org-control:8000/ready",
+              "http://10.0.0.1/",
+              "http://169.254.169.254/latest/meta-data/",
+          )
+          for target in blocked_extract_targets:
+              body = json.dumps({"url": target}).encode("utf-8")
+              request = urllib.request.Request(
+                  "http://127.0.0.1:8000/v1/browser/extract",
+                  data=body,
+                  headers={"Content-Type": "application/json", **HEADERS},
+                  method="POST",
+              )
+              try:
+                  urllib.request.urlopen(request, timeout=15)
+                  raise SystemExit(f"blocked extract target was accepted: {target}")
+              except urllib.error.HTTPError as error:
+                  if error.code not in {400, 502}:
+                      raise
 
           body = json.dumps({
               "message": "Research constraints and plan implementation steps.",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 def _positive_float(name: str, default: float) -> float:
@@ -15,6 +16,18 @@ def _positive_int(name: str, default: int) -> int:
     value = int(os.getenv(name, str(default)))
     if value <= 0:
         raise ValueError(f"{name} must be positive")
+    return value
+
+
+def _optional_http_proxy(name: str) -> str | None:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if parsed.scheme.lower() != "http" or not parsed.netloc or parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"{name} must be an http proxy URL without credentials")
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ValueError(f"{name} must not include path, query, or fragment")
     return value
 
 
@@ -36,6 +49,7 @@ class Settings:
     screenshot_timeout_ms: int = 3_000
     max_screenshot_bytes: int = 300_000
     post_action_wait_ms: int = 1_500
+    egress_proxy_server: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -56,4 +70,5 @@ class Settings:
             screenshot_timeout_ms=_positive_int("BROWSER_SCREENSHOT_TIMEOUT_MS", 3_000),
             max_screenshot_bytes=_positive_int("BROWSER_MAX_SCREENSHOT_BYTES", 300_000),
             post_action_wait_ms=_positive_int("BROWSER_POST_ACTION_WAIT_MS", 1_500),
+            egress_proxy_server=_optional_http_proxy("BROWSER_EGRESS_PROXY_SERVER"),
         )

@@ -41,15 +41,41 @@ def test_rejects_malformed_or_non_public_web_urls(url: str) -> None:
     [
         "http://127.0.0.1/",
         "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://172.31.255.255/",
+        "http://192.168.1.1/",
+        "http://100.64.0.1/",
+        "http://0.0.0.0/",
         "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.170.2/",
         "http://192.0.2.10/",
         "http://[::1]/",
+        "http://[::]/",
         "http://[fe80::1]/",
+        "http://[fc00::1]/",
+        "http://[fd00::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://[fd00:ec2::254]/",
     ],
 )
 def test_rejects_non_global_ip_literals(url: str) -> None:
     with pytest.raises(UrlPolicyError):
         validate(url)
+
+
+@pytest.mark.parametrize(
+    ("hostname", "address"),
+    [
+        ("host.docker.internal", "172.17.0.1"),
+        ("org-control", "172.18.0.2"),
+        ("browser-worker", "172.18.0.3"),
+        ("searxng", "172.18.0.4"),
+        ("litellm", "172.18.0.5"),
+    ],
+)
+def test_rejects_compose_and_host_bridge_names_when_they_resolve_private(hostname: str, address: str) -> None:
+    with pytest.raises(UrlPolicyError):
+        validate(f"http://{hostname}/", answers=[address])
 
 
 def test_rejects_hostname_if_any_dns_answer_is_non_global() -> None:

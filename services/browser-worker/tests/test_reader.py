@@ -248,6 +248,26 @@ def test_read_isolates_context_blocks_unsafe_requests_and_bounds_output() -> Non
     asyncio.run(run())
 
 
+def test_reader_context_uses_configured_egress_proxy_for_all_modes() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        settings = Settings(egress_proxy_server="http://egress-proxy:8899")
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        await reader.read("https://public.example/read")
+        await reader.extract("https://public.example/extract")
+        await reader.act(url="https://public.example/form", action="click", selector="#submit")
+
+        expected = {
+            "accept_downloads": False,
+            "service_workers": "block",
+            "proxy": {"server": "http://egress-proxy:8899"},
+        }
+        assert browser.context_kwargs == [expected, expected, expected]
+
+    asyncio.run(run())
+
+
 def test_read_can_return_bounded_screenshot() -> None:
     async def run() -> None:
         browser = FakeBrowser()
