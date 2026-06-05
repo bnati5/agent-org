@@ -52,9 +52,18 @@ table. Every capability is an action type behind the ledger, never a free-form c
 
 ## Ordered roadmap
 
-1. DONE Slice 2A: Opportunity Scout department + parallel execution spine.
-   See `docs/phase2a-opportunity-department.md`.
-2. NEXT Slice 2B: Daily-life assistant department (research, summarize, draft replies). Reuse
+1. DONE Slice 2A: Opportunity Scout department + parallel execution spine, plus structured,
+   ranked, actionable candidates (score, time-to-test, cost, legality, risk, evidence,
+   sources, next actions). See `docs/phase2a-opportunity-department.md`.
+2. NEXT Slice 2A.2 (library-first): adopt an existing open-source deep-research engine as the
+   discovery brain instead of growing custom orchestration. Recommended:
+   `langchain-ai/local-deep-researcher` (MIT, LangGraph, runs on Ollama, supports SearXNG). It
+   must run inside a sandboxed worker that uses our internal SearXNG for search and routes any
+   page fetch through the `egress-proxy`/`browser-worker`. Never let it make direct,
+   uncontrolled web calls from the control plane. Gate adoption on a dependency and license
+   scan (the same lab planned in Slice 2E can do this). Map its cited report into the existing
+   `OpportunityCandidate` schema so the swap is invisible to the Control Room and the ledger.
+3. NEXT Slice 2B: Daily-life assistant department (research, summarize, draft replies). Reuse
    the discovery spine: specialized workers behind a new department route and action type.
 3. Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
    dependency and test audits and opens fix-PRs. It proposes, it never auto-merges.
