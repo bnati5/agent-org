@@ -125,11 +125,29 @@ That action returns deterministic local test-page content. It proves the policy,
 
 Phase 0O adds a dedicated Playwright browser worker. Public `http` and `https` reads are auto-approved and execute without human approval. The worker runs in a separate container, receives no control-plane tokens, rejects private-network targets, blocks downloads, creates isolated browser contexts, and returns bounded visible text with an optional bounded screenshot artifact.
 
-`browser_write`, `account_create`, and `message_send` can still be proposed and audited, but execution remains blocked until dedicated executors and workflow budgets are added.
+`account_create` and `message_send` can still be proposed and audited, but execution remains blocked until dedicated executors and workflow budgets are added.
 
 Approval is intentionally separate from gateway access. `/v1/actions/{action_id}/approve` requires `X-Agent-Org-Human-Token`, backed by `HUMAN_APPROVAL_TOKEN`. The normal Hermes gateway token cannot approve actions by itself.
 
 Action records are stored under `ACTION_DIR`. Action IDs must be UUIDs, payload size is capped, and obvious secret-bearing fields are redacted before persistence.
+
+## Implemented supervised-write slice
+
+Phase 0P adds `browser_write`: one bounded browser action (`click`, `type`, `select`, or `submit`) on a public `http` or `https` page, executed through the same isolated worker after a human approves the proposal. Page loads stay `GET`/`HEAD` only, the write window is opened only for the approved step and is consumed after a single write so the post-action settle and reads revert to read-only, and the final URL is re-validated. The resolved-IP public-only check, WebSocket block, download block, request budget, and token isolation are unchanged.
+
+## Capability roadmap (verified next phases)
+
+This is the ordered plan toward the mission. Each phase is a small, shippable slice that reuses the action ledger, policy, and audit spine. The system or a future agent should pick up the next unstarted phase, build it on a feature branch, and open a PR with verification evidence.
+
+1. Web search (`web_search`, tier `auto`). Add a local 127.0.0.1-bound metasearch container (for example SearXNG, JSON output). Add the action type with a `SearchExecutor` modeled on `BrowserExecutor`, an auto-approved policy branch mirroring public `browser_read`, and `POST /v1/search`. Risk: low.
+2. Task-aware model routing. Select `reason`/`code`/`fast_router` aliases by task kind instead of always using `default_model`. Add a selection helper, assign each worker its alias in `build_workers`, and let the manager use the reasoning alias for hard synthesis. Wire a large or quantized alias in `litellm_config.yaml` that degrades to `default_model` when not pulled. Risk: low.
+3. Web scrape (`web_scrape`, tier `auto`). Add a `/v1/browser/extract` endpoint in the worker that returns LLM-clean markdown and metadata, reusing the existing SSRF guard. Thin org-control executor and auto-approved policy branch like `browser_read`. Risk: low.
+4. Opportunity-discovery department. Add specialized workers (scout, scraper, triage, verify, report) and a linear `discovery` chain in the supervisor. Workers submit only to the supervisor; the worker-to-worker block stays. Risk: medium.
+5. Parallel multi-agent execution. Run independent department workers concurrently through a bounded pool that converges before manager synthesis, preserving per-worker audit and policy writes. Risk: medium.
+6. Nightly maintenance cron. Add a scheduled GitHub Actions job that runs dependency audits and the test suites and opens a PR or issue on findings. It proposes, it never auto-merges. Risk: low.
+7. Open-source tool scout and security lab. Discover public GitHub repos, shallow-clone into ignored quarantine, and run read-only scanners (for example `pip-audit`, `osv-scanner`, then `trivy` and `semgrep`) in a separate network-isolated worker hardened like the browser worker. A security verdict gates a developer patch at `step_up`. Never execute cloned code in `org-control`. Build scan-only first, patch-and-promote second. Risk: high; do not rush.
+
+Promotions toward `auto` or `supervised` happen only after a workflow runs cleanly under approval several times. High-impact and irreversible actions stay `step_up`.
 
 ## Source notes
 

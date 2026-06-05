@@ -233,7 +233,16 @@ This is a personal-use system. The direction is capability-first, not blocker-fi
 
 The rule is not "deny useful work." The rule is "route useful work through `org-control` with the right damage-prevention controls." The system must not leak secrets, perform illegal activity, create spam, bypass CAPTCHAs or bans, move money, destroy accounts, or send real-person messages without the required approval tier. Everything else should be made possible through sandboxing, audit, bounded execution, and workflow promotion.
 
-See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+"Remove the guardrails" means remove friction (per-keystroke approval on benign clicks, blanket tool denials, over-low resource caps, stale phase prose), not remove protection. The controls that prevent legal trouble, leaked credentials, lost money, and illegal acts cost nothing in capability and stay.
+
+Actions map to four tiers:
+
+- `auto`: low-risk, reversible, public-only work runs without a human and is audited (public web reads, web search, benign in-page interaction within a budget).
+- `supervised`: low-impact multi-step browser flows run under a single approved session within an action budget.
+- `step_up`: high-impact or irreversible actions require the human-approval token (form submit, account creation tied to identity or payment, messaging real people, code patches that land, purchases, deletes).
+- `blocked`: never permitted (illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, self permission escalation).
+
+The next capabilities on the roadmap are local web search, LLM-clean scraping, an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, parallel multi-agent execution, and task-aware model routing. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 Phase 0E now includes the first action ledger endpoints:
 

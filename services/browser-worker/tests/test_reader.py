@@ -97,10 +97,12 @@ class FakePage:
         context: FakeContext,
         final_url: str = "https://public.example/final",
         delay_seconds: float = 0,
+        emit_post_during_settle: bool = False,
     ) -> None:
         self.context = context
         self.url = final_url
         self.delay_seconds = delay_seconds
+        self.emit_post_during_settle = emit_post_during_settle
         self.events: dict[str, Any] = {}
         self.routes: list[FakeRoute] = []
 
@@ -130,6 +132,10 @@ class FakePage:
         return FakeLocator("", self.context, selector)
 
     async def wait_for_load_state(self, state: str, timeout: int) -> None:
+        if self.emit_post_during_settle:
+            route = FakeRoute(FakeRequest("https://public.example/settle", method="POST"))
+            await self.context.route_handler(route)
+            self.context.post_action_routes.append(route)
         return None
 
     async def screenshot(self, **kwargs: Any) -> bytes:
@@ -137,13 +143,15 @@ class FakePage:
 
 
 class FakeContext:
-    def __init__(self, page_delay_seconds: float = 0) -> None:
+    def __init__(self, page_delay_seconds: float = 0, emit_post_during_settle: bool = False) -> None:
         self.page_delay_seconds = page_delay_seconds
+        self.emit_post_during_settle = emit_post_during_settle
         self.page: FakePage | None = None
         self.route_handler: Any = None
         self.websocket_handler: Any = None
         self.page_handler: Any = None
         self.action_routes: list[FakeRoute] = []
+        self.post_action_routes: list[FakeRoute] = []
         self.closed = False
 
     async def route(self, pattern: str, handler: Any) -> None:
@@ -159,7 +167,11 @@ class FakeContext:
         self.page_handler = handler
 
     async def new_page(self) -> FakePage:
-        self.page = FakePage(self, delay_seconds=self.page_delay_seconds)
+        self.page = FakePage(
+            self,
+            delay_seconds=self.page_delay_seconds,
+            emit_post_during_settle=self.emit_post_during_settle,
+        )
         return self.page
 
     async def close(self) -> None:
@@ -167,14 +179,18 @@ class FakeContext:
 
 
 class FakeBrowser:
-    def __init__(self, page_delay_seconds: float = 0) -> None:
+    def __init__(self, page_delay_seconds: float = 0, emit_post_during_settle: bool = False) -> None:
         self.page_delay_seconds = page_delay_seconds
+        self.emit_post_during_settle = emit_post_during_settle
         self.contexts: list[FakeContext] = []
         self.context_kwargs: list[dict[str, Any]] = []
 
     async def new_context(self, **kwargs: Any) -> FakeContext:
         self.context_kwargs.append(kwargs)
-        context = FakeContext(page_delay_seconds=self.page_delay_seconds)
+        context = FakeContext(
+            page_delay_seconds=self.page_delay_seconds,
+            emit_post_during_settle=self.emit_post_during_settle,
+        )
         self.contexts.append(context)
         return context
 
@@ -252,6 +268,27 @@ def test_action_blocks_background_post_then_allows_approved_action_post() -> Non
         assert result.selector == "#submit"
         assert result.status_code == 206
         assert context.closed is True
+
+    asyncio.run(run())
+
+
+def test_action_window_consumes_exactly_one_write_then_reverts_to_read_only() -> None:
+    async def run() -> None:
+        browser = FakeBrowser(emit_post_during_settle=True)
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        await reader.act(
+            url="https://public.example/form",
+            action="click",
+            selector="#submit",
+        )
+        context = browser.contexts[0]
+
+        # The one approved action POST continues, but a POST fired after the
+        # action (during the post-action settle) is blocked because the write
+        # window is consumed after a single write.
+        assert [route.action for route in context.action_routes] == [("continue", None)]
+        assert [route.action for route in context.post_action_routes] == [("abort", "blockedbyclient")]
 
     asyncio.run(run())
 

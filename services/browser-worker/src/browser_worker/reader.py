@@ -41,6 +41,7 @@ class RequestGuard:
         self._writes_allowed = False
 
     def allow_writes_for_action(self) -> None:
+        """Open the write window for exactly one approved state-changing request."""
         self._writes_allowed = True
 
     async def handle(self, route: Route) -> None:
@@ -49,9 +50,15 @@ class RequestGuard:
             self._request_count += 1
             if self._request_count > self._max_requests:
                 raise UrlPolicyError("browser request budget exceeded")
+            method = request.method.upper()
             allowed_methods = _WRITE_METHODS if self._writes_allowed else _READ_METHODS
-            if request.method.upper() not in allowed_methods:
+            if method not in allowed_methods:
                 raise UrlPolicyError("browser writes require an approved action window")
+            if self._writes_allowed and method not in _READ_METHODS:
+                # Consume the single approved write. Every later request,
+                # including any fired during the post-action settle and the
+                # title, text, and screenshot reads, reverts to GET/HEAD only.
+                self._writes_allowed = False
             await self._policy.validate(request.url)
         except UrlPolicyError:
             await route.abort("blockedbyclient")
