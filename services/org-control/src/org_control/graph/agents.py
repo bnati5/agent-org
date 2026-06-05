@@ -11,11 +11,11 @@ class WorkerAgent:
         self.system_prompt = system_prompt
         self.model = model
 
-    def run(self, message: str, llm: LLMClient, memory_context: str = "") -> WorkerResult:
+    def run(self, message: str, llm: LLMClient, memory_context: str = "", model: str | None = None) -> WorkerResult:
         prompt = message
         if memory_context:
             prompt = f"{memory_context}\n\nCURRENT REQUEST:\n{message}"
-        result = llm.complete(system=self.system_prompt, prompt=prompt, model=self.model)
+        result = llm.complete(system=self.system_prompt, prompt=prompt, model=model or self.model)
         return WorkerResult(agent=self.name, content=result.content, model_used=result.model_used)
 
 
