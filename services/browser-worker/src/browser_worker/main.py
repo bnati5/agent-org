@@ -7,13 +7,24 @@ from typing import Protocol
 from fastapi import FastAPI, HTTPException, Request
 
 from browser_worker.config import Settings
-from browser_worker.models import BrowserReadRequest, BrowserReadResponse
+from browser_worker.models import BrowserActionRequest, BrowserActionResponse, BrowserReadRequest, BrowserReadResponse
 from browser_worker.reader import BrowserReadError, BrowserReader, BrowserReadTimeout, ChromiumManager
 from browser_worker.security import UrlPolicyError
 
 
 class Reader(Protocol):
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse: ...
+
+    async def act(
+        self,
+        *,
+        url: str,
+        action: str,
+        selector: str,
+        text: str | None = None,
+        value: str | None = None,
+        include_screenshot: bool = False,
+    ) -> BrowserActionResponse: ...
 
 
 def create_app(settings: Settings | None = None, reader: Reader | None = None) -> FastAPI:
@@ -44,6 +55,24 @@ def create_app(settings: Settings | None = None, reader: Reader | None = None) -
     async def browser_read(payload: BrowserReadRequest, request: Request) -> BrowserReadResponse:
         try:
             return await request.app.state.browser_reader.read(payload.url, include_screenshot=payload.include_screenshot)
+        except UrlPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/action", response_model=BrowserActionResponse)
+    async def browser_action(payload: BrowserActionRequest, request: Request) -> BrowserActionResponse:
+        try:
+            return await request.app.state.browser_reader.act(
+                url=payload.url,
+                action=payload.action,
+                selector=payload.selector,
+                text=payload.text,
+                value=payload.value,
+                include_screenshot=payload.include_screenshot,
+            )
         except UrlPolicyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except BrowserReadTimeout as exc:

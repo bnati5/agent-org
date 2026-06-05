@@ -110,3 +110,62 @@ def test_org_control_browser_read_endpoint_rejects_private_targets(tmp_path):
     response = client.post("/v1/browser/read", json={"url": "http://127.0.0.1:8000/ready"})
 
     assert response.status_code == 400
+
+
+def test_browser_executor_write_returns_bounded_worker_json(monkeypatch):
+    monkeypatch.setattr(
+        "org_control.browser.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(
+            b'{"title":"Submitted","text":"Thanks","final_url":"https://example.com/done",'
+            b'"status_code":200,"action":"click","selector":"#go","truncated":false}'
+        ),
+    )
+
+    result = BrowserExecutor(Settings()).write_public_url(
+        "https://example.com/form",
+        {"action": "click", "selector": "#go", "text": None, "value": None, "include_screenshot": False},
+    )
+
+    assert result == {
+        "title": "Submitted",
+        "text": "Thanks",
+        "final_url": "https://example.com/done",
+        "status_code": 200,
+        "action": "click",
+        "selector": "#go",
+        "truncated": False,
+        "screenshot_base64": None,
+        "screenshot_mime": None,
+    }
+
+
+def test_org_control_browser_action_endpoint_proposes_supervised_write(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/browser/action",
+        json={"url": "https://example.com/form", "action": "click", "selector": "#go", "source": "test"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["action_id"]
+    assert body["action_type"] == "browser_write"
+    assert body["status"] == "proposed"
+    assert body["decision"]["allowed"] is True
+    assert body["decision"]["required_approval_level"] == "human"
+    assert body["payload"]["action"] == "click"
+    assert body["payload"]["selector"] == "#go"
+
+
+def test_org_control_browser_action_endpoint_rejects_private_targets(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/browser/action",
+        json={"url": "http://127.0.0.1:8000/ready", "action": "click", "selector": "#go"},
+    )
+
+    assert response.status_code == 400

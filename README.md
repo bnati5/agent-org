@@ -13,7 +13,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
 - Local Control Room web UI for chat, dashboards, action creation, approvals, repair hints, and audit review.
 - Shared Hermes-compatible persistent memory across Telegram and Control Room.
-- Isolated Playwright browser worker for autonomous public-web reads.
+- Isolated Playwright browser worker for autonomous public-web reads and supervised, human-approved single-action writes (click, type, select, submit).
 
 ## What does not run yet
 
@@ -244,7 +244,7 @@ Phase 0E now includes the first action ledger endpoints:
 - `POST /v1/actions/{action_id}/reject`
 - `POST /v1/actions/{action_id}/execute`
 
-`browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. Higher-risk actions such as browser writes, account creation, and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
+`browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. `browser_write` now executes one bounded browser action (click, type, select, or submit) on a public `http` or `https` page through the same isolated worker, but only after a human approves the proposed action; the worker keeps page loads read-only and opens the write window for a single approved step. Other higher-risk actions such as account creation and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
 Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions. Hermes reads this as `AGENT_ORG_CONTROL_HUMAN_TOKEN`, which `scripts\setup-org-control-token.ps1 -MirrorToHermes` mirrors into WSL2 without printing it.
 
 Use public browsing from Telegram:

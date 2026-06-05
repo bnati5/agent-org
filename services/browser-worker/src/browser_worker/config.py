@@ -30,6 +30,7 @@ class Settings:
     max_requests: int = 100
     screenshot_timeout_ms: int = 3_000
     max_screenshot_bytes: int = 300_000
+    post_action_wait_ms: int = 1_500
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -44,4 +45,5 @@ class Settings:
             max_requests=_positive_int("BROWSER_MAX_REQUESTS", 100),
             screenshot_timeout_ms=_positive_int("BROWSER_SCREENSHOT_TIMEOUT_MS", 3_000),
             max_screenshot_bytes=_positive_int("BROWSER_MAX_SCREENSHOT_BYTES", 300_000),
+            post_action_wait_ms=_positive_int("BROWSER_POST_ACTION_WAIT_MS", 1_500),
         )

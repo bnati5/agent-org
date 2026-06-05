@@ -9,17 +9,27 @@ published host port.
 - `GET /health`
 - `POST /v1/browser/read` with `{"url":"https://www.iana.org/"}`
 - Optional screenshot capture with `{"url":"https://www.iana.org/","include_screenshot":true}`
+- `POST /v1/browser/action` with `{"url":"https://example.com/form","action":"click","selector":"#submit"}`
 
 The read endpoint returns the final HTTP status code, final URL, page title, and
 visible body text. String fields, screenshots, request count, and request
 duration are bounded.
 
+The action endpoint performs exactly one bounded interaction (`click`, `type`,
+`select`, or `submit`) against a single approved page, then returns the same
+bounded page result as a read. `type` requires `text`; `select` requires
+`value`. The selector and payload are length-bounded. This endpoint is intended
+to run only behind the org-control action ledger, after a human approves the
+proposed `browser_write`.
+
 ## Network policy
 
 The worker accepts only HTTP and HTTPS URLs without credentials. It resolves and
 checks every initial, redirect, and subresource target before allowing the
-request. Non-global targets, non-read HTTP methods, WebSockets, service workers,
-and downloads are blocked.
+request. Non-global targets, WebSockets, service workers, and downloads are
+blocked. Page loads stay read-only (`GET`/`HEAD`); state-changing methods are
+permitted only inside the write window opened for one approved action, and the
+final URL is re-validated after the action runs.
 
 DNS validation in an application process is defense in depth, not a replacement
 for container-level egress controls. Deployments that browse hostile pages

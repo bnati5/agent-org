@@ -24,14 +24,20 @@ It does not own:
 
 The action ledger stores proposed actions under `ACTION_DIR`. Approvals require `X-Agent-Org-Human-Token`; gateway auth alone is not enough.
 
-Only this action executes:
+These actions execute:
 
 ```text
 action_type=browser_read
-target=agent-org://local-test-page
+target=agent-org://local-test-page   # harmless local smoke target
+
+action_type=browser_read
+target=https://<public-host>/...     # public read via the isolated browser-worker
+
+action_type=browser_write
+target=https://<public-host>/...     # one bounded click/type/select/submit, human-approved
 ```
 
-Everything higher-risk is proposal and audit only until a dedicated executor is added.
+`browser_read` against public URLs is auto-approved within the isolated worker. `browser_write` is supervised: it can be proposed and audited, but executes one bounded browser action only after a human approves it via `POST /v1/browser/action` or the ledger. Other higher-risk actions remain proposal and audit only until a dedicated executor is added.
 
 ## Run
 
