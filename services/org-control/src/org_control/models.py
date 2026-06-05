@@ -193,6 +193,30 @@ class BrowserActionResponse(BaseModel):
     screenshot_mime: str | None = None
 
 
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=512)
+    limit: int = Field(default=5, ge=1, le=10)
+    department: str = Field(default="search", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+
+class SearchResult(BaseModel):
+    title: str
+    url: str
+    content: str = ""
+    engine: str | None = None
+    score: float | None = None
+
+
+class SearchResponse(BaseModel):
+    request_id: str
+    action_id: str
+    query: str
+    results: list[SearchResult]
+    truncated: bool = False
+    filtered_count: int = 0
+
+
 ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
 ActionRisk = Literal["low", "medium", "high"]
 

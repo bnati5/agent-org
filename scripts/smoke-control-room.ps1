@@ -68,8 +68,23 @@ Invoke-Step "Control Room API proxy" {
     }
 
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/v1/models" -ExpectedStatus 404
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/v1/search" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/not-allowlisted" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/org/agent-message" -ExpectedStatus 404
+
+    $fakeTokenQuery = "1234567890" + ":" + ("A" * 35)
+    $blockedSearchBody = @{
+        query = $fakeTokenQuery
+    } | ConvertTo-Json
+    try {
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/search" -ContentType "application/json" -Body $blockedSearchBody -TimeoutSec 10 | Out-Null
+        Fail "Control Room search proxy accepted a secret-like query"
+    }
+    catch {
+        if ($_.Exception.Response.StatusCode.value__ -ne 400) {
+            Fail "Control Room search proxy returned unexpected status"
+        }
+    }
 }
 
 Invoke-Step "Control Room org request path" {

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from org_control.browser import BrowserExecutor
 from org_control.config import Settings
 from org_control.main import create_app
+from org_control.search import SearchExecutor
 
 
 def _settings(tmp_path, **overrides):
@@ -173,6 +174,139 @@ def test_public_browser_read_failure_is_recorded_as_failed_action(tmp_path, monk
 
     audit = client.get("/v1/audit/req-public-read-failure").json()["records"]
     assert "action_failed" in [record["event_type"] for record in audit]
+
+
+def test_web_search_auto_approves_and_executes(tmp_path, monkeypatch):
+    def fake_search(self, query, limit=5):
+        assert query == "agent org public web search"
+        assert limit == 3
+        return {
+            "query": query,
+            "results": [
+                {
+                    "title": "Agent Org",
+                    "url": "https://example.com/agent-org",
+                    "content": "Search result snippet",
+                    "engine": "duckduckgo",
+                    "score": 1.0,
+                }
+            ],
+            "truncated": False,
+            "filtered_count": 0,
+        }
+
+    monkeypatch.setattr(SearchExecutor, "search_web", fake_search)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-web-search",
+            "action_type": "web_search",
+            "target": "agent org public web search",
+            "description": "Search public web.",
+            "risk": "low",
+            "payload": {"limit": 3},
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "approved"
+    assert action["risk"] == "low"
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["query"] == "agent org public web search"
+    assert body["output"]["results"][0]["url"] == "https://example.com/agent-org"
+
+    audit = client.get("/v1/audit/req-web-search").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_auto_approved" in event_types
+    assert "action_executed" in event_types
+
+
+def test_web_search_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
+    def fake_search(self, query, limit=5):
+        from org_control.search import SearchExecutionError
+
+        raise SearchExecutionError("search unavailable")
+
+    monkeypatch.setattr(SearchExecutor, "search_web", fake_search)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-web-search-failure",
+            "action_type": "web_search",
+            "target": "agent org",
+            "description": "Search public web.",
+            "risk": "low",
+        },
+    ).json()
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "failed"
+    assert body["output"]["error"] == "search unavailable"
+
+    audit = client.get("/v1/audit/req-web-search-failure").json()["records"]
+    assert "action_failed" in [record["event_type"] for record in audit]
+
+
+def test_web_search_invalid_query_is_blocked(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+    fake_token_query = "1234567890" + ":" + ("A" * 35)
+
+    response = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "web_search",
+            "target": fake_token_query,
+            "description": "Search leaked token.",
+            "risk": "low",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "blocked"
+    assert "secret" in body["decision"]["reason"]
+
+
+def test_web_search_dry_run_does_not_mutate_state(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "web_search",
+            "target": "agent org",
+            "description": "Search public web.",
+            "risk": "low",
+        },
+    ).json()
+
+    dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
+
+    assert dry_run.status_code == 200
+    assert dry_run.json()["action"]["status"] == "approved"
+    assert dry_run.json()["output"]["dry_run"] is True
+    assert dry_run.json()["output"]["executor"] == "searxng"
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["status"] == "approved"
+    assert fetched["result"] is None
 
 
 def test_public_browser_read_blocks_unsafe_targets_before_execution(tmp_path):

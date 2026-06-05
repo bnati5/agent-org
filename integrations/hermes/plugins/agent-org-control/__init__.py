@@ -16,6 +16,8 @@ SAFE_ERROR_LIMIT = 240
 SAFE_BROWSE_TITLE_LIMIT = 160
 SAFE_BROWSE_TEXT_LIMIT = 2800
 SAFE_BROWSE_URL_LIMIT = 512
+SAFE_SEARCH_QUERY_LIMIT = 300
+SAFE_SEARCH_SNIPPET_LIMIT = 500
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]+"),
@@ -308,6 +310,77 @@ def _handle_org_browse(args: str) -> str:
         return f"browse failed: {_safe_error(error)}"
 
 
+def _safe_search_response(data: dict[str, Any]) -> dict[str, Any]:
+    safe_results = []
+    raw_results = data.get("results") if isinstance(data.get("results"), list) else []
+    for result in raw_results[:5]:
+        if not isinstance(result, dict):
+            continue
+        safe_results.append(
+            {
+                "title": _bounded_safe_text(result.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+                "url": _bounded_safe_text(result.get("url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+                "content": _bounded_safe_text(result.get("content", ""), SAFE_SEARCH_SNIPPET_LIMIT),
+                "engine": _bounded_safe_text(result.get("engine", ""), 80, single_line=True),
+            }
+        )
+    return {
+        "request_id": _bounded_safe_text(data.get("request_id", ""), 64, single_line=True),
+        "action_id": _bounded_safe_text(data.get("action_id", ""), 64, single_line=True),
+        "query": _bounded_safe_text(data.get("query", ""), SAFE_SEARCH_QUERY_LIMIT, single_line=True),
+        "results": safe_results,
+        "truncated": bool(data.get("truncated", False)),
+        "filtered_count": int(data.get("filtered_count", 0) or 0),
+    }
+
+
+def _search_via_org_control(query: str) -> dict[str, Any]:
+    clean_query = query.strip()
+    if not clean_query:
+        raise ValueError("usage: /org search <query>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/search",
+        payload={
+            "query": clean_query,
+            "limit": 5,
+            "department": _env("AGENT_ORG_CONTROL_DEPARTMENT", "phase0") or "phase0",
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+    )
+    return _safe_search_response(data)
+
+
+def _format_search_response(data: dict[str, Any]) -> str:
+    lines = [
+        f"request_id: {data.get('request_id', '')}",
+        f"search: {data.get('query', '')}",
+    ]
+    results = data.get("results") if isinstance(data.get("results"), list) else []
+    if not results:
+        lines.append("no results returned")
+        return "\n".join(lines).strip()
+    lines.append("results:")
+    for index, result in enumerate(results, start=1):
+        title = str(result.get("title", "")).strip() or "Untitled"
+        url = str(result.get("url", "")).strip()
+        content = str(result.get("content", "")).strip()
+        lines.append(f"{index}. {title}")
+        lines.append(f"   {url}")
+        if content:
+            lines.append(f"   {content}")
+    if data.get("truncated"):
+        lines.append("more results were filtered or truncated")
+    return "\n".join(lines).strip()
+
+
+def _handle_org_search(args: str) -> str:
+    try:
+        return _format_search_response(_search_via_org_control(args))
+    except Exception as error:
+        return f"search failed: {_safe_error(error)}"
+
+
 def _handle_org_remember(args: str) -> str:
     content = args.strip()
     if not content:
@@ -354,6 +427,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_propose(stripped[len("propose "):].strip())
         if stripped.lower() == "browse" or stripped.lower().startswith("browse "):
             return _handle_org_browse(stripped[len("browse"):].strip())
+        if stripped.lower() == "search" or stripped.lower().startswith("search "):
+            return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower().startswith("remember "):
             return _handle_org_remember(stripped[len("remember "):].strip())
         if stripped.lower() == "memories":
@@ -511,6 +586,17 @@ def _handle_agentorg_browse(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_search(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        return json.dumps(
+            {"success": True, "response": _search_via_org_control(str(params.get("query", "")))},
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _is_telegram_context(values: dict[str, Any]) -> bool:
     for key in ("platform", "surface", "session_key", "toolset", "toolsets"):
         value = values.get(key)
@@ -523,11 +609,11 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
     del args, task_id
     if not _is_telegram_context(kwargs):
         return None
-    if tool_name in {"agentorg_request", "agentorg_browse"}:
+    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search"}:
         return None
     return {
         "action": "block",
-        "message": "Telegram sessions can only use agentorg_request and agentorg_browse through org-control.",
+        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, and agentorg_search through org-control.",
     }
 
 
@@ -582,11 +668,32 @@ def register(ctx):
         handler=_handle_agentorg_browse,
         description="Propose a controlled browser read through org-control.",
     )
+    search_schema = {
+        "name": "agentorg_search",
+        "description": "Search the public web through the local org-control API.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The public web search query.",
+                },
+            },
+            "required": ["query"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_search",
+        toolset="agent-org-control",
+        schema=search_schema,
+        handler=_handle_agentorg_search,
+        description="Run a controlled public web search through org-control.",
+    )
     ctx.register_command(
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, propose <type> <target> <desc>, "
+            "Send a request through org-control. Subcommands: browse <url>, search <query>, propose <type> <target> <desc>, "
             "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )

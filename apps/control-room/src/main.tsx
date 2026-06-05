@@ -49,7 +49,7 @@ type PolicyDecision = {
 
 type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked" | "failed";
 type ActionRisk = "low" | "medium" | "high";
-type ActionType = "browser_read" | "browser_write" | "account_create" | "message_send";
+type ActionType = "browser_read" | "browser_write" | "web_search" | "account_create" | "message_send";
 
 type ActionRecord = {
   action_id: string;
@@ -264,6 +264,14 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
     risk: "low",
   },
   {
+    label: "Search web",
+    hint: "Auto discovery",
+    action_type: "web_search",
+    target: "local AI agent tools GitHub",
+    description: "Search the public web and return useful sources.",
+    risk: "low",
+  },
+  {
     label: "Create account draft",
     hint: "Draft only",
     action_type: "account_create",
@@ -357,6 +365,25 @@ function formatActionResult(result: Record<string, unknown> | null) {
   const statusCode = typeof result.status_code === "number" ? `status ${result.status_code}` : "";
   const truncated = result.truncated === true ? "truncated output" : "";
   const error = typeof result.error === "string" ? result.error : "";
+  const query = typeof result.query === "string" ? `search: ${result.query}` : "";
+  const rawResults = Array.isArray(result.results) ? result.results : [];
+  const searchResults = rawResults
+    .slice(0, 5)
+    .map((item, index) => {
+      if (!item || typeof item !== "object") {
+        return "";
+      }
+      const resultItem = item as Record<string, unknown>;
+      const resultTitle = typeof resultItem.title === "string" ? resultItem.title : "Untitled";
+      const resultUrl = typeof resultItem.url === "string" ? resultItem.url : "";
+      const resultContent = typeof resultItem.content === "string" ? resultItem.content : "";
+      return [`${index + 1}. ${resultTitle}`, resultUrl, resultContent].filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n");
+  if (query || searchResults) {
+    return [query, searchResults, error].filter(Boolean).join("\n\n");
+  }
   const parts = [title, statusCode, truncated, url, text, error].filter(Boolean);
   if (parts.length > 0) {
     return parts.join("\n");
@@ -385,6 +412,7 @@ function actionVerb(actionType: string) {
   const labels: Record<string, string> = {
     browser_read: "Read",
     browser_write: "Write",
+    web_search: "Search",
     account_create: "Create account",
     message_send: "Send message",
   };
@@ -921,6 +949,7 @@ function ActionComposer({
           <select value={form.action_type} onChange={(event) => setForm({ ...form, action_type: event.target.value as ActionType })}>
             <option value="browser_read">browser_read</option>
             <option value="browser_write">browser_write</option>
+            <option value="web_search">web_search</option>
             <option value="account_create">account_create</option>
             <option value="message_send">message_send</option>
           </select>
@@ -2042,7 +2071,7 @@ function App() {
         }),
       });
       let nextAction = action;
-      if (action.status === "approved" && action.action_type === "browser_read") {
+      if (action.status === "approved" && (action.action_type === "browser_read" || action.action_type === "web_search")) {
         const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {
           method: "POST",
           body: JSON.stringify({ actor: "control_room" }),

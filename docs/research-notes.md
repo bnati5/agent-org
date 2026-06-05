@@ -137,3 +137,18 @@ Sources checked:
 - https://playwright.dev/python/docs/docker
 - https://playwright.dev/python/docs/browser-contexts
 - https://playwright.dev/python/docs/browsers
+
+## Phase 1A local web search source refresh
+
+- SearXNG supports a simple HTTP API on `/search` with `q` and `format=json`.
+- JSON output must be enabled in `settings.yml` under `search.formats`; otherwise an instance can reject JSON requests.
+- SearXNG loads settings from `SEARXNG_SETTINGS_PATH` or `/etc/searxng/settings.yml`, and `use_default_settings: true` keeps a small project settings file maintainable.
+- The official container installation path uses the `searxng/searxng` image with `/etc/searxng` mounted for settings.
+- Agent Org therefore runs SearXNG as an internal Compose service with no host port, enables JSON output, and exposes search only through `org-control`.
+
+Sources checked:
+
+- https://docs.searxng.org/dev/search_api.html
+- https://docs.searxng.org/admin/settings/settings.html
+- https://docs.searxng.org/admin/settings/settings_search.html
+- https://docs.searxng.org/admin/installation-docker

@@ -4,6 +4,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from org_control.models import ActionProposalRequest, ActionRecord, AgentMessageRequest, PolicyDecision
+from org_control.search import query_is_safe
 
 
 MANAGERS = {"executive_manager", "department_manager", "same_department_manager"}
@@ -203,6 +204,19 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             required_approval_level="human",
         )
 
+    if request.action_type == "web_search":
+        query_safe, reason = query_is_safe(request.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="bounded public web search is auto-approved through the local search provider",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -259,6 +273,16 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved browser_write can execute one bounded browser action")
+
+    if action.action_type == "web_search":
+        query_safe, reason = query_is_safe(action.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved web_search can execute through the local search provider")
 
     return PolicyDecision(
         allowed=False,
