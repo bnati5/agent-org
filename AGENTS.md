@@ -15,6 +15,28 @@ These instructions apply to the whole repository.
 - Avoid speculative features.
 - Do not use em dashes in prose, comments, configuration, or commit messages.
 
+## Capability direction and action tiers
+
+The direction is capability-first, not blocker-first. Remove friction that blocks legitimate autonomy, and keep the controls that prevent damage. Add new capabilities behind the action ledger as explicit, audited, tiered action types, not as free-form chat powers. Keep default-deny as the backstop and expand the allowlist to match the mission, rather than removing the allowlist. This direction supersedes the earlier Phase 0 Connect prohibitions below where they conflict. The damage-prevention boundaries are unchanged.
+
+Every action type maps to one tier, and the tier decides who approves it:
+
+- `auto`: low-risk, reversible, public-only operations run without a human and are fully audited. Examples: public web read, web search, web scrape of public pages, and low-impact in-page interaction such as a non-submit click, typing into a search box, or selecting a dropdown, within an action budget.
+- `supervised`: low-impact multi-step browser flows run under a single approved session within an action budget, audited per step. A proven workflow can be promoted to run unattended.
+- `step_up`: high-impact or irreversible operations require the human-approval token in addition to the gateway token. Examples: form submit, account creation tied to payment or identity, messaging real people, public posts, code patches that land, purchases, and irreversible deletes.
+- `blocked`: never permitted at any tier. Illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, and self permission escalation.
+
+These damage-prevention controls are non-negotiable and cost nothing in capability:
+
+- Browser egress is public-only. Validate resolved IPs and block localhost, private, link-local, reserved, and cloud-metadata targets. Never relax the resolved-address check to hostname-only.
+- Reads are `GET` and `HEAD` only. State-changing writes happen only inside an approved single-action window that is consumed after one write.
+- Redact secrets in audit logs, action records, memory, and the chat boundary.
+- Keep the gateway token and the separate human-approval token, compared in constant time. Never pass either token to an isolated worker.
+- Keep the browser worker and any future untrusted-content worker sandboxed: no published host port, all capabilities dropped, no new privileges, default-deny seccomp, non-root user. Never execute cloned or untrusted code inside `org-control`.
+- Workers do not talk to each other. They submit findings only to their supervisor.
+
+To add a capability: define the action type and its tier, add it to the proposal and execution policy with tests for every decision, implement an executor (in a separate hardened worker if it touches untrusted network content or code), expose it only through the `org-control` API, and ship it on a feature branch with a handoff note.
+
 ## Phase boundary
 
 Phase 0 Connect proves the control plane shape only:

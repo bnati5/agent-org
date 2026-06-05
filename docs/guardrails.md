@@ -1,5 +1,28 @@
 # Guardrails
 
+## Capability-first classification
+
+The direction is capability-first. "Remove the guardrails" means remove friction, not protection. Each control is classified so future work relaxes the right things and never weakens the wrong ones.
+
+Never remove (damage-prevention, zero capability cost). These prevent exactly the harms we refuse: legal trouble, leaked credentials that drain accounts, lost money, and illegal acts.
+
+- Resolved-IP public-only SSRF check in the browser worker, including post-navigation and post-action re-validation. Single strongest control in the repo.
+- Separate human-approval token with constant-time compare and an `actor == "human"` restriction on approve.
+- Secret redaction in audit logs, action records, memory, and the chat boundary.
+- `127.0.0.1`-only bindings and the unpublished, capability-dropped, seccomp, no-new-privileges, non-root browser worker.
+- Token isolation. Never pass the gateway or human token into any isolated worker.
+- `secret_access` and `self_permission_escalation` denials.
+- Memory secret, prompt-injection, and bidi-unicode validation.
+- The blocked tier: illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval.
+
+Reshape or relax (friction with no real damage-prevention value).
+
+- Per-action human approval on all `browser_write`. Add an impact dimension so low-impact public interaction (non-submit click, in-page search typing, dropdown select) is `auto` or `supervised` under a budget, while submit, identity or payment account creation, credential-bearing posts, and messaging real people stay `step_up`.
+- Blanket `external_tool` deny. Reshape into an allowlisted, audited tool-execution tier. Keep the `secret_access` and `self_permission_escalation` denials untouched.
+- Default-deny on unlisted action types. Keep default-deny as the backstop, but expand the allowlist with `web_search`, `web_scrape`, `repo_clone`, `repo_scan`, `code_patch`, and `opportunity_report`, each tiered and audited.
+- Unconditional WebSocket close in browser contexts. Route WebSocket targets through the same resolved-IP host check so live and SPA sites work while private-network targets stay blocked.
+- Resource caps that are runaway guards, not damage-prevention (browser request budget, page text and screenshot caps, navigation and request timeouts). These may be raised, but only in lockstep across the worker caps and the org-control response and timeout caps, and they must stay finite.
+
 ## Communication matrix
 
 Allowed:
