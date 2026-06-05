@@ -6,7 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from org_control.config import Settings
-from org_control.models import BrowserActionResponse, BrowserReadResponse
+from org_control.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
 
 
 class BrowserExecutionError(RuntimeError):
@@ -21,6 +21,15 @@ class BrowserExecutor:
         payload = json.dumps({"url": url, "include_screenshot": include_screenshot}).encode("utf-8")
         decoded = self._call_worker("/v1/browser/read", payload)
         return BrowserReadResponse(
+            request_id="worker-only",
+            action_id="worker-only",
+            **decoded,
+        ).model_dump(exclude={"request_id", "action_id"})
+
+    def extract_public_url(self, url: str, include_screenshot: bool = False) -> dict:
+        payload = json.dumps({"url": url, "include_screenshot": include_screenshot}).encode("utf-8")
+        decoded = self._call_worker("/v1/browser/extract", payload)
+        return BrowserExtractResponse(
             request_id="worker-only",
             action_id="worker-only",
             **decoded,

@@ -3,16 +3,21 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from browser_worker.main import create_app
-from browser_worker.models import BrowserActionResponse, BrowserReadResponse
+from browser_worker.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
 from browser_worker.reader import BrowserReadError, BrowserReadTimeout
 from browser_worker.security import UrlPolicyError
 
 
 class StubReader:
-    def __init__(self, result: BrowserReadResponse | BrowserActionResponse | Exception) -> None:
+    def __init__(self, result: BrowserReadResponse | BrowserExtractResponse | BrowserActionResponse | Exception) -> None:
         self.result = result
 
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    async def extract(self, url: str, include_screenshot: bool = False) -> BrowserExtractResponse:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -81,6 +86,31 @@ def test_read_maps_navigation_errors() -> None:
         response = client.post("/v1/browser/read", json={"url": "https://public.example"})
 
     assert response.status_code == 502
+
+
+def test_extract_returns_browser_result() -> None:
+    result = BrowserExtractResponse(
+        title="Example",
+        final_url="https://public.example/final",
+        markdown="# Example\n\nVisible text",
+        text="Visible text",
+        links=[{"text": "Docs", "url": "https://public.example/docs"}],
+        metadata={"description": "Example page"},
+        status_code=200,
+    )
+    with TestClient(create_app(reader=StubReader(result))) as client:
+        response = client.post("/v1/browser/extract", json={"url": "https://public.example"})
+
+    assert response.status_code == 200
+    assert response.json() == result.model_dump()
+
+
+def test_extract_maps_policy_errors() -> None:
+    with TestClient(create_app(reader=StubReader(UrlPolicyError("blocked")))) as client:
+        response = client.post("/v1/browser/extract", json={"url": "http://127.0.0.1"})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "blocked"}
 
 
 def test_action_returns_browser_result() -> None:

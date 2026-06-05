@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from org_control.audit import AuditLogger, redact_text, redact_value, summarize_message
 from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
+from org_control.llm import LLMClient
 from org_control.models import (
     ActionDecisionRequest,
     ActionExecuteRequest,
@@ -33,6 +34,7 @@ ACTION_RISK = {
     "browser_read": "low",
     "browser_write": "medium",
     "web_search": "low",
+    "web_scrape": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -61,11 +63,14 @@ class ActionLedger:
         audit: AuditLogger,
         browser: BrowserExecutor | None = None,
         search: SearchExecutor | None = None,
+        llm: LLMClient | None = None,
     ):
+        self.settings = settings
         self.action_dir = settings.action_dir
         self.audit = audit
         self.browser = browser or BrowserExecutor(settings)
         self.search = search or SearchExecutor(settings)
+        self.llm = llm
 
     def _safe_action_id(self, action_id: str) -> str | None:
         try:
@@ -279,6 +284,33 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "web_scrape":
+            if request.dry_run:
+                output = {"dry_run": True, "url": action.target, "executor": "browser-worker", "mode": "extract"}
+            else:
+                try:
+                    output = self.browser.extract_public_url(
+                        action.target,
+                        include_screenshot=bool(action.payload.get("include_screenshot", False)),
+                    )
+                    output = self._clean_scrape_output(output)
+                except BrowserExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
         elif action.action_type == "browser_write":
             if request.dry_run:
                 output = {
@@ -352,3 +384,33 @@ class ActionLedger:
         action = self._write(action)
         self._audit(action=action, event_type="action_executed", allowed=True, reason=decision.reason, actor=request.actor)
         return ActionExecuteResponse(action=action, output=output)
+
+    def _clean_scrape_output(self, output: dict) -> dict:
+        markdown = str(output.get("markdown") or output.get("text") or "")
+        if self.llm is None or self.settings.model_mode == "stub":
+            return {
+                **output,
+                "markdown": markdown[: self.settings.extract_clean_markdown_max_chars],
+                "model_used": "none",
+            }
+        try:
+            result = self.llm.complete(
+                system=(
+                    "You clean rendered webpage extraction into concise markdown. "
+                    "Preserve facts, headings, and useful links. Do not add facts."
+                ),
+                prompt=markdown[:12_000],
+                model=self.settings.default_model,
+            )
+            clean_markdown = result.content.strip() or markdown
+            return {
+                **output,
+                "markdown": clean_markdown[: self.settings.extract_clean_markdown_max_chars],
+                "model_used": result.model_used,
+            }
+        except Exception:
+            return {
+                **output,
+                "markdown": markdown[: self.settings.extract_clean_markdown_max_chars],
+                "model_used": "none",
+            }

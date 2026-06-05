@@ -4,6 +4,7 @@ import asyncio
 import base64
 from contextlib import suppress
 from typing import Any
+from urllib.parse import urlsplit
 
 from playwright.async_api import (
     Browser,
@@ -18,11 +19,77 @@ from playwright.async_api import (
 )
 
 from browser_worker.config import Settings
-from browser_worker.models import BrowserActionName, BrowserActionResponse, BrowserReadResponse
+from browser_worker.models import BrowserActionName, BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
 from browser_worker.security import UrlPolicy, UrlPolicyError
 
 _READ_METHODS = {"GET", "HEAD"}
 _WRITE_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
+_EXTRACT_MARKDOWN_SCRIPT = """
+() => {
+  const root = document.querySelector("main, article, [role='main']") || document.body;
+  const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "CANVAS", "IFRAME", "NAV", "FOOTER", "HEADER", "FORM"]);
+  const lines = [];
+  const clean = (value) => (value || "").replace(/\\s+/g, " ").trim();
+
+  function pushLine(value) {
+    const text = clean(value);
+    if (text) {
+      lines.push(text);
+    }
+  }
+
+  function walk(node) {
+    if (!node) {
+      return;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      pushLine(node.textContent);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+    const element = node;
+    if (skip.has(element.tagName) || element.hidden || element.getAttribute("aria-hidden") === "true") {
+      return;
+    }
+    const tag = element.tagName;
+    if (/^H[1-6]$/.test(tag)) {
+      const level = Number(tag.slice(1));
+      pushLine(`${"#".repeat(level)} ${element.innerText}`);
+      return;
+    }
+    if (tag === "LI") {
+      pushLine(`- ${element.innerText}`);
+      return;
+    }
+    if (tag === "P" || tag === "BLOCKQUOTE") {
+      pushLine(element.innerText);
+      return;
+    }
+    for (const child of element.childNodes) {
+      walk(child);
+    }
+  }
+
+  walk(root);
+  const text = clean(root ? root.innerText : "");
+  const markdown = lines.join("\\n\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
+  const links = Array.from(document.querySelectorAll("a[href]")).map((anchor) => ({
+    text: clean(anchor.innerText || anchor.getAttribute("aria-label") || anchor.getAttribute("title") || ""),
+    url: anchor.href || "",
+  }));
+  const metadata = {};
+  for (const meta of Array.from(document.querySelectorAll("meta[name], meta[property]"))) {
+    const key = clean(meta.getAttribute("name") || meta.getAttribute("property") || "");
+    const value = clean(meta.getAttribute("content") || "");
+    if (key && value && !metadata[key]) {
+      metadata[key] = value;
+    }
+  }
+  return { text, markdown: markdown || text, links, metadata };
+}
+"""
 
 
 class BrowserReadError(RuntimeError):
@@ -76,6 +143,12 @@ def _consume_task_error(task: asyncio.Task[None]) -> None:
         task.result()
 
 
+def _truncate_text(value: str, limit: int) -> tuple[str, bool]:
+    if len(value) <= limit:
+        return value, False
+    return value[:limit], True
+
+
 class BrowserReader:
     def __init__(self, browser: Browser, settings: Settings, policy: UrlPolicy | None = None) -> None:
         self._browser = browser
@@ -101,6 +174,33 @@ class BrowserReader:
             raise BrowserReadTimeout("browser read timed out") from exc
         except PlaywrightError as exc:
             raise BrowserReadError("browser navigation failed") from exc
+        finally:
+            if context is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        context.close(),
+                        timeout=self._settings.close_timeout_seconds,
+                    )
+
+    async def extract(self, url: str, include_screenshot: bool = False) -> BrowserExtractResponse:
+        context: BrowserContext | None = None
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                await self._policy.validate(url)
+                context = await self._browser.new_context(
+                    accept_downloads=False,
+                    service_workers="block",
+                )
+                return await self._extract_in_context(context, url, include_screenshot)
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser extract timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser extract timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser extraction failed") from exc
         finally:
             if context is not None:
                 with suppress(PlaywrightError, TimeoutError):
@@ -207,6 +307,76 @@ class BrowserReader:
             screenshot_mime=screenshot_mime,
         )
 
+    async def _extract_in_context(self, context: BrowserContext, url: str, include_screenshot: bool) -> BrowserExtractResponse:
+        guard = RequestGuard(self._policy, self._settings.max_requests)
+        await context.route("**/*", guard.handle)
+        await context.route_web_socket("**/*", block_websocket)
+        context.on("page", self._configure_page)
+
+        page = await context.new_page()
+        self._configure_page(page)
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=self._settings.navigation_timeout_ms,
+        )
+        if response is None:
+            raise BrowserReadError("navigation did not return an HTTP response")
+
+        final_url = page.url
+        await self._policy.validate(final_url)
+        title = await page.title()
+        extracted = await page.evaluate(_EXTRACT_MARKDOWN_SCRIPT)
+        if not isinstance(extracted, dict):
+            raise BrowserReadError("browser extraction returned invalid data")
+        text = str(extracted.get("text", ""))
+        markdown = str(extracted.get("markdown", ""))
+        raw_links = extracted.get("links")
+        raw_metadata = extracted.get("metadata")
+        links, links_truncated = self._bounded_links(raw_links if isinstance(raw_links, list) else [])
+        metadata, metadata_truncated = self._bounded_metadata(raw_metadata if isinstance(raw_metadata, dict) else {})
+        text, text_truncated = _truncate_text(text, self._settings.max_extract_text_chars)
+        markdown, markdown_truncated = _truncate_text(markdown, self._settings.max_extract_markdown_chars)
+        screenshot_base64 = None
+        screenshot_mime = None
+        screenshot_truncated = False
+
+        if include_screenshot:
+            screenshot = await page.screenshot(
+                type="jpeg",
+                quality=65,
+                full_page=False,
+                timeout=self._settings.screenshot_timeout_ms,
+            )
+            if len(screenshot) > self._settings.max_screenshot_bytes:
+                screenshot = screenshot[: self._settings.max_screenshot_bytes]
+                screenshot_truncated = True
+            screenshot_base64 = base64.b64encode(screenshot).decode("ascii")
+            screenshot_mime = "image/jpeg"
+
+        truncated = (
+            len(title) > self._settings.max_title_chars
+            or len(final_url) > self._settings.max_url_chars
+            or text_truncated
+            or markdown_truncated
+            or links_truncated
+            or metadata_truncated
+            or screenshot_truncated
+        )
+
+        return BrowserExtractResponse(
+            title=title[: self._settings.max_title_chars],
+            final_url=final_url[: self._settings.max_url_chars],
+            markdown=markdown,
+            text=text,
+            links=links,
+            metadata=metadata,
+            status_code=response.status,
+            truncated=truncated,
+            screenshot_base64=screenshot_base64,
+            screenshot_mime=screenshot_mime,
+        )
+
     async def _act_in_context(
         self,
         *,
@@ -300,6 +470,52 @@ class BrowserReader:
             await locator.select_option(value)
             return
         raise BrowserReadError("unsupported browser action")
+
+    def _bounded_links(self, raw_links: list[Any]) -> tuple[list[dict[str, str]], bool]:
+        links: list[dict[str, str]] = []
+        truncated = False
+        for raw_link in raw_links:
+            if not isinstance(raw_link, dict):
+                continue
+            text = str(raw_link.get("text", "")).strip()
+            url = str(raw_link.get("url", "")).strip()
+            if not url:
+                continue
+            try:
+                parsed_url = urlsplit(url)
+            except ValueError:
+                continue
+            if parsed_url.scheme.lower() not in {"http", "https"}:
+                continue
+            if len(links) >= self._settings.max_extract_links:
+                truncated = True
+                break
+            if len(text) > self._settings.max_title_chars:
+                text = text[: self._settings.max_title_chars]
+                truncated = True
+            if len(url) > self._settings.max_url_chars:
+                url = url[: self._settings.max_url_chars]
+                truncated = True
+            links.append({"text": text, "url": url})
+        return links, truncated
+
+    def _bounded_metadata(self, raw_metadata: dict[Any, Any]) -> tuple[dict[str, str], bool]:
+        metadata: dict[str, str] = {}
+        items = list(raw_metadata.items())
+        truncated = len(items) > self._settings.max_extract_metadata_fields
+        for key, value in items[: self._settings.max_extract_metadata_fields]:
+            clean_key = str(key).strip()
+            clean_value = str(value).strip()
+            if not clean_key or not clean_value:
+                continue
+            if len(clean_key) > self._settings.max_title_chars:
+                clean_key = clean_key[: self._settings.max_title_chars]
+                truncated = True
+            if len(clean_value) > self._settings.max_extract_metadata_value_chars:
+                clean_value = clean_value[: self._settings.max_extract_metadata_value_chars]
+                truncated = True
+            metadata[clean_key] = clean_value
+        return metadata, truncated
 
     @staticmethod
     def _configure_page(page: Page) -> None:

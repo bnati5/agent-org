@@ -165,6 +165,34 @@ class BrowserReadResponse(BaseModel):
     screenshot_mime: str | None = None
 
 
+class BrowserExtractRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4_096)
+    department: str = Field(default="browser", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+    include_screenshot: bool = False
+
+
+class BrowserExtractLink(BaseModel):
+    text: str
+    url: str
+
+
+class BrowserExtractResponse(BaseModel):
+    request_id: str
+    action_id: str
+    title: str
+    final_url: str
+    markdown: str
+    text: str
+    links: list[BrowserExtractLink] = Field(default_factory=list)
+    metadata: dict[str, str] = Field(default_factory=dict)
+    model_used: str = "none"
+    status_code: int
+    truncated: bool = False
+    screenshot_base64: str | None = None
+    screenshot_mime: str | None = None
+
+
 BrowserActionName = Literal["click", "type", "select", "submit"]
 
 

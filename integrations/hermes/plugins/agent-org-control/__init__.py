@@ -16,6 +16,8 @@ SAFE_ERROR_LIMIT = 240
 SAFE_BROWSE_TITLE_LIMIT = 160
 SAFE_BROWSE_TEXT_LIMIT = 2800
 SAFE_BROWSE_URL_LIMIT = 512
+SAFE_EXTRACT_MARKDOWN_LIMIT = 3600
+SAFE_EXTRACT_LINK_LIMIT = 5
 SAFE_SEARCH_QUERY_LIMIT = 300
 SAFE_SEARCH_SNIPPET_LIMIT = 500
 SECRET_PATTERNS = [
@@ -310,6 +312,77 @@ def _handle_org_browse(args: str) -> str:
         return f"browse failed: {_safe_error(error)}"
 
 
+def _safe_extract_response(data: dict[str, Any]) -> dict[str, Any]:
+    raw_links = data.get("links") if isinstance(data.get("links"), list) else []
+    links = []
+    for raw_link in raw_links[:SAFE_EXTRACT_LINK_LIMIT]:
+        if not isinstance(raw_link, dict):
+            continue
+        links.append(
+            {
+                "text": _bounded_safe_text(raw_link.get("text", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+                "url": _bounded_safe_text(raw_link.get("url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+            }
+        )
+    return {
+        "request_id": _bounded_safe_text(data.get("request_id", ""), 64, single_line=True),
+        "action_id": _bounded_safe_text(data.get("action_id", ""), 64, single_line=True),
+        "title": _bounded_safe_text(data.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+        "final_url": _bounded_safe_text(data.get("final_url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+        "markdown": _bounded_safe_text(data.get("markdown", ""), SAFE_EXTRACT_MARKDOWN_LIMIT),
+        "text": _bounded_safe_text(data.get("text", ""), SAFE_BROWSE_TEXT_LIMIT),
+        "model_used": _bounded_safe_text(data.get("model_used", ""), 120, single_line=True),
+        "links": links,
+        "truncated": bool(data.get("truncated", False)),
+    }
+
+
+def _extract_via_org_control(url: str) -> dict[str, Any]:
+    clean_url = url.strip()
+    if not clean_url:
+        raise ValueError("usage: /org extract <url>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/browser/extract",
+        payload={
+            "url": clean_url,
+            "department": _env("AGENT_ORG_CONTROL_DEPARTMENT", "phase0") or "phase0",
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+    )
+    return _safe_extract_response(data)
+
+
+def _format_extract_response(data: dict[str, Any]) -> str:
+    lines = [
+        f"executed [{str(data.get('action_id', ''))[:8]}]",
+        f"request_id: {data.get('request_id', '')}",
+        f"title: {data.get('title', '')}",
+        f"final_url: {data.get('final_url', '')}",
+    ]
+    model_used = str(data.get("model_used", "")).strip()
+    if model_used and model_used != "none":
+        lines.append(f"model: {model_used}")
+    links = data.get("links") if isinstance(data.get("links"), list) else []
+    if links:
+        lines.append("links:")
+        for link in links:
+            lines.append(f"- {link.get('text', '')}: {link.get('url', '')}")
+    lines.append("")
+    lines.append(str(data.get("markdown") or data.get("text") or "").strip())
+    if data.get("truncated"):
+        lines.append("")
+        lines.append("output was truncated")
+    return "\n".join(lines).strip()
+
+
+def _handle_org_extract(args: str) -> str:
+    try:
+        return _format_extract_response(_extract_via_org_control(args))
+    except Exception as error:
+        return f"extract failed: {_safe_error(error)}"
+
+
 def _safe_search_response(data: dict[str, Any]) -> dict[str, Any]:
     safe_results = []
     raw_results = data.get("results") if isinstance(data.get("results"), list) else []
@@ -427,6 +500,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_propose(stripped[len("propose "):].strip())
         if stripped.lower() == "browse" or stripped.lower().startswith("browse "):
             return _handle_org_browse(stripped[len("browse"):].strip())
+        if stripped.lower() == "extract" or stripped.lower().startswith("extract "):
+            return _handle_org_extract(stripped[len("extract"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower().startswith("remember "):
@@ -597,6 +672,17 @@ def _handle_agentorg_search(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_extract(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        return json.dumps(
+            {"success": True, "response": _extract_via_org_control(str(params.get("url", "")))},
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _is_telegram_context(values: dict[str, Any]) -> bool:
     for key in ("platform", "surface", "session_key", "toolset", "toolsets"):
         value = values.get(key)
@@ -609,11 +695,11 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
     del args, task_id
     if not _is_telegram_context(kwargs):
         return None
-    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search"}:
+    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search", "agentorg_extract"}:
         return None
     return {
         "action": "block",
-        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, and agentorg_search through org-control.",
+        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, agentorg_search, and agentorg_extract through org-control.",
     }
 
 
@@ -689,11 +775,32 @@ def register(ctx):
         handler=_handle_agentorg_search,
         description="Run a controlled public web search through org-control.",
     )
+    extract_schema = {
+        "name": "agentorg_extract",
+        "description": "Extract clean markdown from a public web page through the local org-control API.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "The URL to extract through org-control.",
+                },
+            },
+            "required": ["url"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_extract",
+        toolset="agent-org-control",
+        schema=extract_schema,
+        handler=_handle_agentorg_extract,
+        description="Extract public web page markdown through org-control.",
+    )
     ctx.register_command(
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, search <query>, propose <type> <target> <desc>, "
+            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, propose <type> <target> <desc>, "
             "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )

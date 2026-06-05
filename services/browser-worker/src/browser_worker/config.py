@@ -27,6 +27,11 @@ class Settings:
     max_url_chars: int = 4_096
     max_title_chars: int = 512
     max_text_chars: int = 100_000
+    max_extract_text_chars: int = 45_000
+    max_extract_markdown_chars: int = 45_000
+    max_extract_links: int = 50
+    max_extract_metadata_fields: int = 20
+    max_extract_metadata_value_chars: int = 512
     max_requests: int = 100
     screenshot_timeout_ms: int = 3_000
     max_screenshot_bytes: int = 300_000
@@ -42,6 +47,11 @@ class Settings:
             max_url_chars=_positive_int("BROWSER_MAX_URL_CHARS", 4_096),
             max_title_chars=_positive_int("BROWSER_MAX_TITLE_CHARS", 512),
             max_text_chars=_positive_int("BROWSER_MAX_TEXT_CHARS", 100_000),
+            max_extract_text_chars=_positive_int("BROWSER_MAX_EXTRACT_TEXT_CHARS", 45_000),
+            max_extract_markdown_chars=_positive_int("BROWSER_MAX_EXTRACT_MARKDOWN_CHARS", 45_000),
+            max_extract_links=_positive_int("BROWSER_MAX_EXTRACT_LINKS", 50),
+            max_extract_metadata_fields=_positive_int("BROWSER_MAX_EXTRACT_METADATA_FIELDS", 20),
+            max_extract_metadata_value_chars=_positive_int("BROWSER_MAX_EXTRACT_METADATA_VALUE_CHARS", 512),
             max_requests=_positive_int("BROWSER_MAX_REQUESTS", 100),
             screenshot_timeout_ms=_positive_int("BROWSER_SCREENSHOT_TIMEOUT_MS", 3_000),
             max_screenshot_bytes=_positive_int("BROWSER_MAX_SCREENSHOT_BYTES", 300_000),

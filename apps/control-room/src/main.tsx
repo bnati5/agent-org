@@ -49,7 +49,7 @@ type PolicyDecision = {
 
 type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked" | "failed";
 type ActionRisk = "low" | "medium" | "high";
-type ActionType = "browser_read" | "browser_write" | "web_search" | "account_create" | "message_send";
+type ActionType = "browser_read" | "browser_write" | "web_search" | "web_scrape" | "account_create" | "message_send";
 
 type ActionRecord = {
   action_id: string;
@@ -272,6 +272,14 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
     risk: "low",
   },
   {
+    label: "Extract page",
+    hint: "Clean markdown",
+    action_type: "web_scrape",
+    target: "https://www.iana.org/",
+    description: "Extract this rendered public page into clean markdown.",
+    risk: "low",
+  },
+  {
     label: "Create account draft",
     hint: "Draft only",
     action_type: "account_create",
@@ -360,11 +368,27 @@ function formatActionResult(result: Record<string, unknown> | null) {
 
   const title = typeof result.title === "string" ? result.title : "";
   const text = typeof result.text === "string" ? result.text : "";
+  const markdown = typeof result.markdown === "string" ? result.markdown : "";
   const finalUrl = typeof result.final_url === "string" ? result.final_url : "";
   const url = typeof result.url === "string" ? result.url : finalUrl;
   const statusCode = typeof result.status_code === "number" ? `status ${result.status_code}` : "";
   const truncated = result.truncated === true ? "truncated output" : "";
   const error = typeof result.error === "string" ? result.error : "";
+  const modelUsed = typeof result.model_used === "string" && result.model_used !== "none" ? `model: ${result.model_used}` : "";
+  const rawLinks = Array.isArray(result.links) ? result.links : [];
+  const linkLines = rawLinks
+    .slice(0, 5)
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return "";
+      }
+      const link = item as Record<string, unknown>;
+      const linkText = typeof link.text === "string" ? link.text : "Link";
+      const linkUrl = typeof link.url === "string" ? link.url : "";
+      return linkUrl ? `- ${linkText}: ${linkUrl}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
   const query = typeof result.query === "string" ? `search: ${result.query}` : "";
   const rawResults = Array.isArray(result.results) ? result.results : [];
   const searchResults = rawResults
@@ -383,6 +407,9 @@ function formatActionResult(result: Record<string, unknown> | null) {
     .join("\n\n");
   if (query || searchResults) {
     return [query, searchResults, error].filter(Boolean).join("\n\n");
+  }
+  if (markdown) {
+    return [title, statusCode, truncated, url, modelUsed, markdown, linkLines ? `links:\n${linkLines}` : "", error].filter(Boolean).join("\n\n");
   }
   const parts = [title, statusCode, truncated, url, text, error].filter(Boolean);
   if (parts.length > 0) {
@@ -413,6 +440,7 @@ function actionVerb(actionType: string) {
     browser_read: "Read",
     browser_write: "Write",
     web_search: "Search",
+    web_scrape: "Extract",
     account_create: "Create account",
     message_send: "Send message",
   };
@@ -950,6 +978,7 @@ function ActionComposer({
             <option value="browser_read">browser_read</option>
             <option value="browser_write">browser_write</option>
             <option value="web_search">web_search</option>
+            <option value="web_scrape">web_scrape</option>
             <option value="account_create">account_create</option>
             <option value="message_send">message_send</option>
           </select>
@@ -2071,7 +2100,7 @@ function App() {
         }),
       });
       let nextAction = action;
-      if (action.status === "approved" && (action.action_type === "browser_read" || action.action_type === "web_search")) {
+      if (action.status === "approved" && (action.action_type === "browser_read" || action.action_type === "web_search" || action.action_type === "web_scrape")) {
         const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {
           method: "POST",
           body: JSON.stringify({ actor: "control_room" }),

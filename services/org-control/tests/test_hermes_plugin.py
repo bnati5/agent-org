@@ -148,6 +148,18 @@ def test_telegram_tool_guard_allows_agentorg_search():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_extract():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_extract",
+        args={"url": "https://example.test/"},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_tool_guard_does_not_block_non_telegram_context():
     plugin = load_plugin()
 
@@ -200,6 +212,27 @@ def test_register_includes_agentorg_search_tool():
     search = next(tool for tool in tools if tool["name"] == "agentorg_search")
     assert search["schema"]["parameters"]["required"] == ["query"]
     assert search["handler"] is plugin._handle_agentorg_search
+
+
+def test_register_includes_agentorg_extract_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    extract = next(tool for tool in tools if tool["name"] == "agentorg_extract")
+    assert extract["schema"]["parameters"]["required"] == ["url"]
+    assert extract["handler"] is plugin._handle_agentorg_extract
 
 
 # Phase 0F: action approval command tests
@@ -263,6 +296,20 @@ _SAMPLE_SEARCH_RESPONSE = {
     ],
     "truncated": False,
     "filtered_count": 0,
+}
+
+_SAMPLE_EXTRACT_RESPONSE = {
+    "request_id": "req-extract",
+    "action_id": "99999999-0000-0000-0000-000000000009",
+    "title": "Extracted Page",
+    "final_url": "https://example.test/extracted",
+    "markdown": "# Extracted Page\n\nUseful markdown",
+    "text": "Useful markdown",
+    "links": [{"text": "Source", "url": "https://example.test/source"}],
+    "metadata": {"description": "Extracted page"},
+    "model_used": "none",
+    "status_code": 200,
+    "truncated": False,
 }
 
 _SAMPLE_EXECUTED_RESULT = {
@@ -454,6 +501,29 @@ def test_org_search_subcommand_calls_search_endpoint(monkeypatch):
     assert "https://example.test/search-result" in result
 
 
+def test_org_extract_subcommand_calls_extract_endpoint(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_EXTRACT_RESPONSE)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("extract https://example.test/extracted")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/browser/extract"
+    assert captured["method"] == "POST"
+    assert captured["payload"]["url"] == "https://example.test/extracted"
+    assert "request_id: req-extract" in result
+    assert "Extracted Page" in result
+    assert "Useful markdown" in result
+    assert "https://example.test/source" in result
+
+
 def test_agentorg_search_tool_returns_bounded_redacted_output(monkeypatch):
     plugin = load_plugin()
     secret_response = {
@@ -481,12 +551,45 @@ def test_agentorg_search_tool_returns_bounded_redacted_output(monkeypatch):
     assert "a" * 64 not in dumped
 
 
+def test_agentorg_extract_tool_returns_bounded_redacted_output(monkeypatch):
+    plugin = load_plugin()
+    secret_response = {
+        **_SAMPLE_EXTRACT_RESPONSE,
+        "title": "password=" + ("y" * 64),
+        "final_url": "https://example.test/?api_key=" + ("z" * 64),
+        "markdown": "token=" + ("a" * 64) + " " + ("m" * (plugin.SAFE_EXTRACT_MARKDOWN_LIMIT + 20)),
+        "links": [{"text": "secret=" + ("b" * 64), "url": "https://example.test/source?token=" + ("c" * 64)}],
+    }
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda request, timeout: FakeResponse(secret_response))
+
+    result = json.loads(plugin._handle_agentorg_extract({"url": "https://example.test/extracted"}))
+    dumped = json.dumps(result)
+
+    assert result["success"] is True
+    assert "[redacted]" in dumped
+    assert result["response"]["markdown"].endswith("...")
+    assert len(result["response"]["markdown"]) == plugin.SAFE_EXTRACT_MARKDOWN_LIMIT
+    assert "a" * 64 not in dumped
+    assert "b" * 64 not in dumped
+    assert "c" * 64 not in dumped
+    assert "y" * 64 not in dumped
+    assert "z" * 64 not in dumped
+
+
 def test_org_search_subcommand_returns_usage_without_query():
     plugin = load_plugin()
 
     result = plugin._handle_org_command("search")
 
     assert "usage: /org search <query>" in result
+
+
+def test_org_extract_subcommand_returns_usage_without_url():
+    plugin = load_plugin()
+
+    result = plugin._handle_org_command("extract")
+
+    assert "usage: /org extract <url>" in result
 
 
 def test_org_browse_subcommand_formats_browser_worker_error_safely(monkeypatch):

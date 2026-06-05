@@ -126,6 +126,23 @@ class FakePage:
     async def title(self) -> str:
         return "Long page title"
 
+    async def evaluate(self, script: str) -> dict[str, Any]:
+        assert "querySelector" in script
+        return {
+            "markdown": "# Long page title\n\nVisible text that is intentionally long",
+            "text": "Visible text that is intentionally long",
+            "links": [
+                {"text": "Docs", "url": "https://public.example/docs"},
+                {"text": "Ignored", "url": "javascript:alert(1)"},
+                {"text": "Long " * 40, "url": "https://public.example/long"},
+            ],
+            "metadata": {
+                "description": "Useful page description",
+                "oversized": "m" * 32,
+                "ignored-extra": "extra",
+            },
+        }
+
     def locator(self, selector: str) -> FakeLocator:
         if selector == "body":
             return FakeLocator("Visible text that is intentionally long")
@@ -240,6 +257,52 @@ def test_read_can_return_bounded_screenshot() -> None:
 
         assert result.screenshot_mime == "image/jpeg"
         assert result.screenshot_base64 == "anBlZy1ieXRlcw=="
+
+    asyncio.run(run())
+
+
+def test_extract_is_read_only_and_bounds_markdown() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        settings = Settings(
+            max_title_chars=8,
+            max_url_chars=4_096,
+            max_text_chars=18,
+            max_extract_text_chars=18,
+            max_extract_markdown_chars=18,
+            max_extract_links=2,
+            max_extract_metadata_fields=2,
+            max_extract_metadata_value_chars=12,
+        )
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        result = await reader.extract("https://public.example/article", include_screenshot=True)
+        context = browser.contexts[0]
+        assert context.page is not None
+
+        assert [route.action for route in context.page.routes] == [
+            ("continue", None),
+            ("continue", None),
+            ("abort", "blockedbyclient"),
+            ("abort", "blockedbyclient"),
+        ]
+        assert result.title == "Long pag"
+        assert result.markdown == "# Long page title\n"
+        assert result.text == "Visible text that "
+        assert [link.model_dump() for link in result.links] == [
+            {"text": "Docs", "url": "https://public.example/docs"},
+            {"text": "Long Lon", "url": "https://public.example/long"},
+        ]
+        assert result.metadata == {
+            "descript": "Useful page ",
+            "oversize": "mmmmmmmmmmmm",
+        }
+        assert result.final_url == "https://public.example/final"
+        assert result.status_code == 206
+        assert result.truncated is True
+        assert result.screenshot_mime == "image/jpeg"
+        assert result.screenshot_base64 == "anBlZy1ieXRlcw=="
+        assert context.closed is True
 
     asyncio.run(run())
 
