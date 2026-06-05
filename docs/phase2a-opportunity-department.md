@@ -39,7 +39,10 @@ stay `step_up` (Slices 2D and 2F).
 ## Surfaces
 
 - `POST /v1/opportunities/scan` -> `{topic, max_leads, department, source}` returns a ranked
-  report with leads, sources, and per-worker stages.
+  report, structured `candidates` (score, time_to_test, cost, legality, risk, evidence,
+  source_urls, next_actions), leads, sources, and per-worker stages. Candidates come from the
+  reasoning model in JSON mode, with a deterministic keyword-based fallback when the model is
+  stubbed or returns unparseable output, so a scan always yields ranked, actionable candidates.
 - `GET /v1/work-items` returns recent ledger actions for the live work view.
 - Control Room: the Opportunity Scout panel (chat-first front page) launches scans, lists
   ranked reports, expands the full report, shows leads and sources, and lets you ask a

@@ -57,11 +57,35 @@ def test_opportunity_scan_returns_ranked_report_with_sources(tmp_path, monkeypat
     workers_used = {stage["worker"] for stage in body["stages"]}
     assert {"scout_worker", "scrape_worker", "triage_worker", "verify_worker", "report_worker"} <= workers_used
 
+    assert body["candidates"]
+    top_candidate = body["candidates"][0]
+    assert 0 <= top_candidate["score"] <= 100
+    assert top_candidate["next_actions"]
+    candidate_scores = [candidate["score"] for candidate in body["candidates"]]
+    assert candidate_scores == sorted(candidate_scores, reverse=True)
+
     audit = client.get(f"/v1/audit/{body['request_id']}").json()["records"]
     event_types = [record["event_type"] for record in audit]
     assert "action_auto_approved" in event_types
     assert "action_executed" in event_types
     assert event_types.count("worker_return") >= 5  # scout + per-lead scrape/triage + verify + report
+
+
+def test_opportunity_scan_candidates_have_structured_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr(SearchExecutor, "search_web", _fake_search)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    body = client.post("/v1/opportunities/scan", json={"topic": "developer automation tools", "max_leads": 2}).json()
+
+    assert body["candidates"]
+    for candidate in body["candidates"]:
+        assert candidate["title"]
+        assert isinstance(candidate["score"], int)
+        assert 0 <= candidate["score"] <= 100
+        assert candidate["risk"] in {"low", "medium", "high"}
+        assert candidate["next_actions"]
+        assert candidate["source_urls"]
 
 
 def test_opportunity_scan_degrades_gracefully_when_search_unavailable(tmp_path, monkeypatch):

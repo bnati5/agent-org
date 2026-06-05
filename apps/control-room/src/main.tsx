@@ -120,11 +120,25 @@ type OpportunityStage = {
   model_used: string;
 };
 
+type OpportunityCandidate = {
+  title: string;
+  summary: string;
+  score: number;
+  time_to_test: string;
+  cost: string;
+  legality: string;
+  risk: string;
+  evidence: string[];
+  source_urls: string[];
+  next_actions: string[];
+};
+
 type OpportunityScanResult = {
   request_id: string;
   action_id: string;
   topic: string;
   report: string;
+  candidates: OpportunityCandidate[];
   leads: OpportunityLead[];
   sources: string[];
   stages: OpportunityStage[];
@@ -1931,6 +1945,31 @@ function OpportunityPanel({
                 <summary>Show full report</summary>
                 <pre>{selected.report}</pre>
               </details>
+              {selected.candidates.length > 0 && (
+                <div className="opportunity-candidates">
+                  {selected.candidates.map((candidate, index) => (
+                    <div className="opportunity-candidate" key={`${selected.action_id}-cand-${index}`}>
+                      <div className="opportunity-candidate-head">
+                        <span className="opportunity-score">{candidate.score}</span>
+                        <strong>{candidate.title}</strong>
+                      </div>
+                      {candidate.summary && <p>{summarizeText(candidate.summary, 180)}</p>}
+                      <div className="opportunity-candidate-meta">
+                        {candidate.time_to_test && <span>test: {candidate.time_to_test}</span>}
+                        {candidate.cost && <span>{candidate.cost}</span>}
+                        <span className={`status-pill ${candidate.risk}`}>risk {candidate.risk}</span>
+                      </div>
+                      {candidate.next_actions.length > 0 && (
+                        <ul className="opportunity-next-actions">
+                          {candidate.next_actions.slice(0, 3).map((action, actionIndex) => (
+                            <li key={`${selected.action_id}-cand-${index}-act-${actionIndex}`}>{action}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
               {selected.leads.length > 0 && (
                 <div className="opportunity-leads">
                   {selected.leads.map((lead, index) => (

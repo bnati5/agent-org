@@ -265,11 +265,25 @@ class OpportunityStage(BaseModel):
     model_used: str
 
 
+class OpportunityCandidate(BaseModel):
+    title: str
+    summary: str = ""
+    score: int = Field(default=50, ge=0, le=100)
+    time_to_test: str = ""
+    cost: str = ""
+    legality: str = ""
+    risk: str = "low"
+    evidence: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    next_actions: list[str] = Field(default_factory=list)
+
+
 class OpportunityScanResponse(BaseModel):
     request_id: str
     action_id: str
     topic: str
     report: str
+    candidates: list[OpportunityCandidate] = Field(default_factory=list)
     leads: list[OpportunityLead] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
     stages: list[OpportunityStage] = Field(default_factory=list)

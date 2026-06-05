@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from org_control.audit import AuditLogger, summarize_message
@@ -14,6 +15,32 @@ from org_control.search import SearchExecutionError, SearchExecutor
 
 class DiscoveryError(RuntimeError):
     pass
+
+
+# Deterministic fallback signals (salvaged from the earlier phase1e attempt). Used only
+# when the model is in stub mode or returns unparseable JSON, so a scan always yields
+# actionable, ranked candidates even offline.
+VALUE_KEYWORDS = {
+    "automation",
+    "api",
+    "arbitrage",
+    "extension",
+    "free",
+    "github",
+    "market",
+    "open source",
+    "pricing",
+    "saas",
+    "scrape",
+    "tool",
+    "trend",
+}
+RISK_KEYWORDS = {"crypto", "finance", "payment", "trading", "adult", "account", "subscription"}
+DEFAULT_NEXT_ACTIONS = (
+    "Verify the claim against at least one independent source.",
+    "Define a one-hour no-money validation experiment.",
+    "Propose any account creation or posting as a supervised action.",
+)
 
 
 class DiscoveryRunner:
@@ -81,17 +108,125 @@ class DiscoveryRunner:
         report = self._run_stage("report_worker", report_input, request_id=request_id, department=department)
         stages.append({"worker": report.agent, "model_used": report.model_used})
 
+        candidates = self._build_candidates(clean_topic, leads, verify.content)
+
         report_text = report.content[: self.settings.discovery_report_max_chars]
         sources = self._dedupe([lead["url"] for lead in leads])
         return {
             "topic": clean_topic,
             "report": report_text,
+            "candidates": candidates,
             "leads": leads,
             "sources": sources,
             "stages": stages,
             "model_used": report.model_used,
             "truncated": len(report.content) > len(report_text),
         }
+
+    def _build_candidates(self, topic: str, leads: list[dict], verify_text: str) -> list[dict]:
+        """Turn leads into structured, ranked, actionable candidates.
+
+        Primary path asks the reasoning model for strict JSON (local JSON mode). Falls
+        back to a deterministic keyword heuristic when the model is stubbed or returns
+        unparseable output, so the scan always returns ranked candidates.
+        """
+        candidates: list[dict] = []
+        if leads and self.settings.model_mode != "stub":
+            candidates = self._llm_candidates(topic, leads, verify_text)
+        if not candidates:
+            candidates = self._fallback_candidates(topic, leads)
+        candidates.sort(key=lambda candidate: candidate.get("score", 0), reverse=True)
+        return candidates[:5]
+
+    def _llm_candidates(self, topic: str, leads: list[dict], verify_text: str) -> list[dict]:
+        cap = self.settings.discovery_lead_snippet_max_chars
+        lead_lines = "\n".join(
+            f"- {lead['title']} | {lead['url']} | {lead['snippet'][:300]} | triage: {lead['triage'][:300]}"
+            for lead in leads
+        )
+        prompt = (
+            f"Topic: {topic}\nVerification notes: {verify_text[:600]}\nCandidate sources:\n{lead_lines}\n\n"
+            'Return JSON only with this shape: {"candidates":[{"title":str,"summary":str,'
+            '"score":int 0 to 100,"time_to_test":str,"cost":str,"legality":str,'
+            '"risk":"low|medium|high","evidence":[str],"source_urls":[str],"next_actions":[str]}]}. '
+            "Rank best first, at most 5 candidates, no prose."
+        )
+        try:
+            result = self.llm.complete(
+                system="You score and structure opportunities into strict JSON. Output JSON only, no commentary.",
+                prompt=prompt,
+                model=self.settings.reason_model,
+                response_format={"type": "json_object"},
+            )
+            data = json.loads(result.content)
+        except Exception:
+            return []
+        raw = data.get("candidates") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            return []
+        candidates: list[dict] = []
+        for item in raw[:5]:
+            normalized = self._normalize_candidate(item, cap)
+            if normalized:
+                candidates.append(normalized)
+        return candidates
+
+    def _normalize_candidate(self, item: object, cap: int) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        title = str(item.get("title") or "").strip()[:180]
+        if not title:
+            return None
+        try:
+            score = int(item.get("score", 50))
+        except (TypeError, ValueError):
+            score = 50
+        score = max(0, min(100, score))
+
+        def _strlist(value: object) -> list[str]:
+            if not isinstance(value, list):
+                return []
+            return [str(entry).strip()[:cap] for entry in value if str(entry).strip()][:5]
+
+        risk = item.get("risk")
+        return {
+            "title": title,
+            "summary": str(item.get("summary") or "")[:cap],
+            "score": score,
+            "time_to_test": str(item.get("time_to_test") or "")[:80],
+            "cost": str(item.get("cost") or "")[:80],
+            "legality": str(item.get("legality") or "")[:160],
+            "risk": risk if risk in {"low", "medium", "high"} else "low",
+            "evidence": _strlist(item.get("evidence")),
+            "source_urls": _strlist(item.get("source_urls")),
+            "next_actions": _strlist(item.get("next_actions")) or list(DEFAULT_NEXT_ACTIONS),
+        }
+
+    def _fallback_candidates(self, topic: str, leads: list[dict]) -> list[dict]:
+        cap = self.settings.discovery_lead_snippet_max_chars
+        candidates: list[dict] = []
+        for lead in leads:
+            evidence_text = lead.get("triage") or lead.get("snippet") or ""
+            combined = f"{topic} {lead.get('title', '')} {evidence_text}".lower()
+            value_hits = sum(1 for keyword in VALUE_KEYWORDS if keyword in combined)
+            risk_hits = sum(1 for keyword in RISK_KEYWORDS if keyword in combined)
+            score = max(0, min(100, 45 + value_hits * 7 - risk_hits * 4))
+            cheap = any(keyword in combined for keyword in {"free", "open source", "github", "api", "tool"})
+            candidates.append(
+                {
+                    "title": (lead.get("title") or lead.get("url") or topic)[:180],
+                    "summary": evidence_text[:cap],
+                    "score": score,
+                    "time_to_test": "same day" if cheap else "1 to 3 days",
+                    "cost": "free to test" if cheap else "low-cost research",
+                    "legality": "public research only; no account, money, or messaging action proposed",
+                    "risk": "medium" if risk_hits else "low",
+                    "evidence": [evidence_text[:cap]] if evidence_text else [],
+                    "source_urls": [lead["url"]] if lead.get("url") else [],
+                    "next_actions": list(DEFAULT_NEXT_ACTIONS),
+                }
+            )
+        return candidates
 
     def _gather_leads(self, topic: str, limit: int) -> list[dict]:
         """Ground the scan in real public-web results.
