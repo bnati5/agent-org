@@ -25,6 +25,8 @@ from org_control.models import (
     AuditQueryResponse,
     AuditRecord,
     BrowserActionRequest,
+    BrowserExtractRequest,
+    BrowserExtractResponse,
     BrowserReadRequest,
     BrowserReadResponse,
     HealthResponse,
@@ -107,7 +109,7 @@ def create_router(
     memory: SharedMemoryStore,
 ) -> APIRouter:
     router = APIRouter()
-    actions = ActionLedger(settings=settings, audit=audit)
+    actions = ActionLedger(settings=settings, audit=audit, llm=llm)
 
     def require_gateway_token(request: Request) -> None:
         expected = settings.org_control_gateway_token.strip()
@@ -196,6 +198,35 @@ def create_router(
         if "error" in result.output:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
         return BrowserReadResponse(
+            request_id=result.action.request_id,
+            action_id=result.action.action_id,
+            **result.output,
+        )
+
+    @router.post("/v1/browser/extract", response_model=BrowserExtractResponse, dependencies=[Depends(require_gateway_token)])
+    def browser_extract(request: BrowserExtractRequest) -> BrowserExtractResponse:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="web_scrape",
+                target=request.url,
+                description=f"Extract public URL from {request.source}.",
+                risk="low",
+                payload={"include_screenshot": request.include_screenshot},
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="browser extract failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
+        return BrowserExtractResponse(
             request_id=result.action.request_id,
             action_id=result.action.action_id,
             **result.output,

@@ -7,13 +7,22 @@ from typing import Protocol
 from fastapi import FastAPI, HTTPException, Request
 
 from browser_worker.config import Settings
-from browser_worker.models import BrowserActionRequest, BrowserActionResponse, BrowserReadRequest, BrowserReadResponse
+from browser_worker.models import (
+    BrowserActionRequest,
+    BrowserActionResponse,
+    BrowserExtractRequest,
+    BrowserExtractResponse,
+    BrowserReadRequest,
+    BrowserReadResponse,
+)
 from browser_worker.reader import BrowserReadError, BrowserReader, BrowserReadTimeout, ChromiumManager
 from browser_worker.security import UrlPolicyError
 
 
 class Reader(Protocol):
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse: ...
+
+    async def extract(self, url: str, include_screenshot: bool = False) -> BrowserExtractResponse: ...
 
     async def act(
         self,
@@ -55,6 +64,17 @@ def create_app(settings: Settings | None = None, reader: Reader | None = None) -
     async def browser_read(payload: BrowserReadRequest, request: Request) -> BrowserReadResponse:
         try:
             return await request.app.state.browser_reader.read(payload.url, include_screenshot=payload.include_screenshot)
+        except UrlPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/extract", response_model=BrowserExtractResponse)
+    async def browser_extract(payload: BrowserExtractRequest, request: Request) -> BrowserExtractResponse:
+        try:
+            return await request.app.state.browser_reader.extract(payload.url, include_screenshot=payload.include_screenshot)
         except UrlPolicyError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except BrowserReadTimeout as exc:

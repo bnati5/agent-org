@@ -262,6 +262,140 @@ def test_web_search_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
     assert "action_failed" in [record["event_type"] for record in audit]
 
 
+def test_web_scrape_auto_approves_and_executes_with_stub_cleanup(tmp_path, monkeypatch):
+    def fake_extract(self, url, include_screenshot=False):
+        assert url == "https://example.com/article"
+        return {
+            "title": "Example Article",
+            "final_url": "https://example.com/article",
+            "text": "Visible article text",
+            "markdown": "# Example Article\n\nVisible article text",
+            "links": [{"text": "Source", "url": "https://example.com/source"}],
+            "metadata": {"description": "Article description"},
+            "status_code": 200,
+            "truncated": False,
+            "model_used": "raw-worker",
+            "screenshot_base64": None,
+            "screenshot_mime": None,
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "extract_public_url", fake_extract)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-web-scrape",
+            "action_type": "web_scrape",
+            "target": "https://example.com/article",
+            "description": "Extract a public web page.",
+            "risk": "low",
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "approved"
+    assert action["risk"] == "low"
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["markdown"] == "# Example Article\n\nVisible article text"
+    assert body["output"]["model_used"] == "none"
+    assert body["output"]["links"][0]["url"] == "https://example.com/source"
+
+    audit = client.get("/v1/audit/req-web-scrape").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_auto_approved" in event_types
+    assert "action_executed" in event_types
+
+
+def test_web_scrape_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
+    def fake_extract(self, url, include_screenshot=False):
+        from org_control.browser import BrowserExecutionError
+
+        raise BrowserExecutionError("extract unavailable")
+
+    monkeypatch.setattr(BrowserExecutor, "extract_public_url", fake_extract)
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-web-scrape-failure",
+            "action_type": "web_scrape",
+            "target": "https://example.com/article",
+            "description": "Extract public web.",
+            "risk": "low",
+        },
+    ).json()
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "failed"
+    assert body["output"]["error"] == "extract unavailable"
+
+    audit = client.get("/v1/audit/req-web-scrape-failure").json()["records"]
+    assert "action_failed" in [record["event_type"] for record in audit]
+
+
+def test_web_scrape_dry_run_does_not_mutate_state(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "web_scrape",
+            "target": "https://example.com/article",
+            "description": "Extract public web.",
+            "risk": "low",
+        },
+    ).json()
+
+    dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
+
+    assert dry_run.status_code == 200
+    assert dry_run.json()["action"]["status"] == "approved"
+    assert dry_run.json()["output"]["dry_run"] is True
+    assert dry_run.json()["output"]["mode"] == "extract"
+
+    fetched = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert fetched["status"] == "approved"
+    assert fetched["result"] is None
+
+
+def test_web_scrape_blocks_unsafe_targets_before_execution(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+
+    for target in (
+        "file:///etc/passwd",
+        "http://localhost:8000/ready",
+        "http://127.0.0.1:8000/ready",
+        "http://user:password@example.com/",
+    ):
+        proposal = client.post(
+            "/v1/actions/propose",
+            json={
+                "action_type": "web_scrape",
+                "target": target,
+                "description": "Extract a blocked target.",
+                "risk": "low",
+            },
+        )
+
+        assert proposal.status_code == 200
+        assert proposal.json()["status"] == "blocked"
+
+
 def test_web_search_invalid_query_is_blocked(tmp_path):
     app = create_app(_settings(tmp_path))
     client = TestClient(app)

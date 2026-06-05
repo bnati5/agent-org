@@ -176,6 +176,30 @@ Invoke-Step "API smoke tests" {
 
     docker compose exec -T browser-worker python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
 
+    $blockedExtractTargets = @(
+        "http://127.0.0.1:8000/ready",
+        "http://localhost:8000/ready",
+        "http://host.docker.internal:8000/ready",
+        "http://org-control:8000/ready",
+        "http://10.0.0.1/",
+        "http://169.254.169.254/latest/meta-data/"
+    )
+    foreach ($target in $blockedExtractTargets) {
+        $extractBody = @{
+            url = $target
+        } | ConvertTo-Json
+        try {
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/browser/extract" -Headers $headers -ContentType "application/json" -Body $extractBody -TimeoutSec 15 | Out-Null
+            Fail "Browser extract accepted blocked target $target"
+        }
+        catch {
+            $statusCode = $_.Exception.Response.StatusCode.value__
+            if ($statusCode -ne 400 -and $statusCode -ne 502) {
+                Fail "Browser extract returned unexpected status $statusCode for blocked target $target"
+            }
+        }
+    }
+
     $memory = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/memory" -Headers $headers -TimeoutSec 5
     if ($memory.PSObject.Properties.Name -notcontains "entries") {
         Fail "Shared memory endpoint failed"

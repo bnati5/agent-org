@@ -33,6 +33,7 @@ class Settings:
     browser_worker_url: str = "http://browser-worker:8100"
     browser_worker_timeout_seconds: int = 30
     browser_worker_response_max_bytes: int = 128_000
+    extract_clean_markdown_max_chars: int = 45_000
     search_provider_url: str = "http://searxng:8080"
     search_timeout_seconds: int = 20
     search_response_max_bytes: int = 192_000
@@ -73,6 +74,7 @@ def get_settings() -> Settings:
         browser_worker_url=os.getenv("BROWSER_WORKER_URL", "http://browser-worker:8100"),
         browser_worker_timeout_seconds=_int_env("BROWSER_WORKER_TIMEOUT_SECONDS", 30),
         browser_worker_response_max_bytes=_int_env("BROWSER_WORKER_RESPONSE_MAX_BYTES", 128_000),
+        extract_clean_markdown_max_chars=_int_env("EXTRACT_CLEAN_MARKDOWN_MAX_CHARS", 45_000),
         search_provider_url=os.getenv("SEARCH_PROVIDER_URL", "http://searxng:8080"),
         search_timeout_seconds=_int_env("SEARCH_TIMEOUT_SECONDS", 20),
         search_response_max_bytes=_int_env("SEARCH_RESPONSE_MAX_BYTES", 192_000),

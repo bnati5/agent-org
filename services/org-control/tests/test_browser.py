@@ -46,6 +46,34 @@ def test_browser_executor_returns_bounded_worker_json(monkeypatch):
     }
 
 
+def test_browser_executor_extract_returns_bounded_worker_json(monkeypatch):
+    monkeypatch.setattr(
+        "org_control.browser.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(
+            b'{"title":"Example","text":"Body","markdown":"# Example\\n\\nBody",'
+            b'"links":[{"text":"Docs","url":"https://example.com/docs"}],'
+            b'"metadata":{"description":"Example"},"final_url":"https://example.com/",'
+            b'"status_code":200,"truncated":false}'
+        ),
+    )
+
+    result = BrowserExecutor(Settings()).extract_public_url("https://example.com/")
+
+    assert result == {
+        "title": "Example",
+        "text": "Body",
+        "markdown": "# Example\n\nBody",
+        "links": [{"text": "Docs", "url": "https://example.com/docs"}],
+        "metadata": {"description": "Example"},
+        "model_used": "none",
+        "final_url": "https://example.com/",
+        "status_code": 200,
+        "truncated": False,
+        "screenshot_base64": None,
+        "screenshot_mime": None,
+    }
+
+
 def test_browser_executor_rejects_oversized_worker_response(monkeypatch):
     monkeypatch.setattr(
         "org_control.browser.urllib.request.urlopen",
@@ -103,11 +131,58 @@ def test_org_control_browser_read_endpoint_routes_through_action_ledger(tmp_path
     assert body["screenshot_base64"] == "abc"
 
 
+def test_org_control_browser_extract_endpoint_routes_through_action_ledger(tmp_path, monkeypatch):
+    def fake_extract(self, url, include_screenshot=False):
+        assert url == "https://example.com/"
+        assert include_screenshot is False
+        return {
+            "title": "Example",
+            "final_url": "https://example.com/",
+            "text": "Visible text",
+            "markdown": "# Example\n\nVisible text",
+            "links": [{"text": "Docs", "url": "https://example.com/docs"}],
+            "metadata": {"description": "Example"},
+            "status_code": 200,
+            "truncated": False,
+            "model_used": "none",
+            "screenshot_base64": None,
+            "screenshot_mime": None,
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "extract_public_url", fake_extract)
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/browser/extract",
+        json={"url": "https://example.com/", "source": "test"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["request_id"]
+    assert body["action_id"]
+    assert body["title"] == "Example"
+    assert body["markdown"] == "# Example\n\nVisible text"
+    assert body["links"][0]["url"] == "https://example.com/docs"
+    assert body["metadata"]["description"] == "Example"
+    assert body["model_used"] == "none"
+
+
 def test_org_control_browser_read_endpoint_rejects_private_targets(tmp_path):
     app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
     client = TestClient(app)
 
     response = client.post("/v1/browser/read", json={"url": "http://127.0.0.1:8000/ready"})
+
+    assert response.status_code == 400
+
+
+def test_org_control_browser_extract_endpoint_rejects_private_targets(tmp_path):
+    app = create_app(Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions"))
+    client = TestClient(app)
+
+    response = client.post("/v1/browser/extract", json={"url": "http://127.0.0.1:8000/ready"})
 
     assert response.status_code == 400
 

@@ -71,6 +71,7 @@ Invoke-Step "Control Room API proxy" {
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/v1/search" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/not-allowlisted" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/org/agent-message" -ExpectedStatus 404
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/browser/extract" -ExpectedStatus 404
 
     $fakeTokenQuery = "1234567890" + ":" + ("A" * 35)
     $blockedSearchBody = @{

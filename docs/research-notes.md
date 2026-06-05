@@ -162,3 +162,10 @@ Sources checked:
 - Planning and multi-worker synthesis route to `agentorg-reason`.
 - Simple research stays on `agentorg-default`.
 - `agentorg-fast-router` remains available but unused until ambiguous routing needs justify the extra call.
+
+## Phase 1C browser extract review
+
+- Browser extraction stays inside the existing isolated Playwright worker and remains read-only. The worker returns rendered evidence only: page identity, visible text, markdown, links, metadata, and optional bounded screenshots.
+- Model cleanup belongs in `org-control`, not the worker, because the worker must not receive model keys, gateway tokens, human approval tokens, repo mounts, or private files.
+- `web_scrape` is low-risk and auto-approved only for public `http` and `https` targets. Private-network and localhost targets remain blocked.
+- App-level URL validation blocks obvious SSRF paths and all browser requests pass through the guard, but DNS rebinding is still a residual risk. Phase 1D should add container-level egress proxy or firewall hardening before account workflows or wider browser-write sessions.

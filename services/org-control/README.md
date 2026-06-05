@@ -39,9 +39,12 @@ target=https://<public-host>/...     # one bounded click/type/select/submit, hum
 
 action_type=web_search
 target=<public search query>         # public search via internal SearXNG
+
+action_type=web_scrape
+target=https://<public-host>/...     # rendered markdown extract via browser-worker
 ```
 
-`web_search` is auto-approved after query validation and executes through internal SearXNG. `browser_read` against public URLs is auto-approved within the isolated worker. `browser_write` is supervised: it can be proposed and audited, but executes one bounded browser action only after a human approves it via `POST /v1/browser/action` or the ledger. Other higher-risk actions remain proposal and audit only until a dedicated executor is added.
+`web_search` is auto-approved after query validation and executes through internal SearXNG. `browser_read` against public URLs is auto-approved within the isolated worker. `web_scrape` is auto-approved for public URLs, extracts rendered page evidence through the isolated worker, and runs optional markdown cleanup in `org-control` so the worker receives no model or token access. `browser_write` is supervised: it can be proposed and audited, but executes one bounded browser action only after a human approves it via `POST /v1/browser/action` or the ledger. Other higher-risk actions remain proposal and audit only until a dedicated executor is added.
 
 ## Run
 

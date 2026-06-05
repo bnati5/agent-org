@@ -217,6 +217,19 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="bounded public web search is auto-approved through the local search provider",
         )
 
+    if request.action_type == "web_scrape":
+        valid_target, reason = _public_web_target(request.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="public web scrape is auto-approved within the isolated browser worker",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -283,6 +296,16 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved web_search can execute through the local search provider")
+
+    if action.action_type == "web_scrape":
+        valid_target, reason = _public_web_target(action.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved web_scrape can execute in the isolated browser worker")
 
     return PolicyDecision(
         allowed=False,

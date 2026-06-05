@@ -9,11 +9,17 @@ published host port.
 - `GET /health`
 - `POST /v1/browser/read` with `{"url":"https://www.iana.org/"}`
 - Optional screenshot capture with `{"url":"https://www.iana.org/","include_screenshot":true}`
+- `POST /v1/browser/extract` with `{"url":"https://www.iana.org/"}`
 - `POST /v1/browser/action` with `{"url":"https://example.com/form","action":"click","selector":"#submit"}`
 
 The read endpoint returns the final HTTP status code, final URL, page title, and
 visible body text. String fields, screenshots, request count, and request
 duration are bounded.
+
+The extract endpoint is also read-only. It returns the same page identity fields
+plus bounded visible text, rendered markdown, HTTP and HTTPS links, metadata,
+and an optional bounded screenshot. It does not run model cleanup. `org-control`
+owns cleanup, action persistence, audit, and policy.
 
 The action endpoint performs exactly one bounded interaction (`click`, `type`,
 `select`, or `submit`) against a single approved page, then returns the same
