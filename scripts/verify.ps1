@@ -49,6 +49,16 @@ Invoke-Step "Browser worker tests" {
     }
 }
 
+Invoke-Step "Egress proxy tests" {
+    Push-Location "services/egress-proxy"
+    try {
+        uv run --frozen --extra dev pytest
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 Invoke-Step "Control Room frontend checks" {
     Push-Location "apps/control-room"
     try {
@@ -100,6 +110,9 @@ Invoke-Step "Docker compose config" {
 
 Invoke-Step "Docker build and start" {
     docker compose up -d --build
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Docker compose build or start failed"
+    }
 }
 
 Invoke-Step "Container health and port bindings" {
@@ -175,6 +188,36 @@ Invoke-Step "API smoke tests" {
     }
 
     docker compose exec -T browser-worker python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Browser worker health check failed"
+    }
+    docker compose exec -T egress-proxy python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8899/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Egress proxy health check failed"
+    }
+@'
+import socket
+
+BLOCKED = (
+    "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n",
+    "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+    "CONNECT 10.0.0.1:443 HTTP/1.1\r\nHost: 10.0.0.1:443\r\n\r\n",
+    "CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+    "CONNECT org-control:8000 HTTP/1.1\r\nHost: org-control:8000\r\n\r\n",
+    "CONNECT host.docker.internal:11434 HTTP/1.1\r\nHost: host.docker.internal:11434\r\n\r\n",
+    "CONNECT example.com:25 HTTP/1.1\r\nHost: example.com:25\r\n\r\n",
+)
+
+for raw in BLOCKED:
+    with socket.create_connection(("127.0.0.1", 8899), timeout=5) as sock:
+        sock.sendall(raw.encode("ascii"))
+        response = sock.recv(256)
+    if b" 403 " not in response:
+        raise SystemExit(f"egress proxy accepted blocked target: {raw!r}")
+'@ | docker compose exec -T egress-proxy python -
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Egress proxy blocked-target probe failed"
+    }
 
     $blockedExtractTargets = @(
         "http://127.0.0.1:8000/ready",

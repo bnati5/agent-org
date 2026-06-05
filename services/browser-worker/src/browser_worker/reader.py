@@ -161,10 +161,7 @@ class BrowserReader:
         try:
             async with asyncio.timeout(self._settings.request_timeout_seconds):
                 await self._policy.validate(url)
-                context = await self._browser.new_context(
-                    accept_downloads=False,
-                    service_workers="block",
-                )
+                context = await self._new_context()
                 return await self._read_in_context(context, url, include_screenshot)
         except TimeoutError as exc:
             raise BrowserReadTimeout("browser read timed out") from exc
@@ -188,10 +185,7 @@ class BrowserReader:
         try:
             async with asyncio.timeout(self._settings.request_timeout_seconds):
                 await self._policy.validate(url)
-                context = await self._browser.new_context(
-                    accept_downloads=False,
-                    service_workers="block",
-                )
+                context = await self._new_context()
                 return await self._extract_in_context(context, url, include_screenshot)
         except TimeoutError as exc:
             raise BrowserReadTimeout("browser extract timed out") from exc
@@ -224,10 +218,7 @@ class BrowserReader:
         try:
             async with asyncio.timeout(self._settings.request_timeout_seconds):
                 await self._policy.validate(url)
-                context = await self._browser.new_context(
-                    accept_downloads=False,
-                    service_workers="block",
-                )
+                context = await self._new_context()
                 return await self._act_in_context(
                     context=context,
                     url=url,
@@ -450,6 +441,15 @@ class BrowserReader:
             screenshot_base64=screenshot_base64,
             screenshot_mime=screenshot_mime,
         )
+
+    async def _new_context(self) -> BrowserContext:
+        options: dict[str, Any] = {
+            "accept_downloads": False,
+            "service_workers": "block",
+        }
+        if self._settings.egress_proxy_server:
+            options["proxy"] = {"server": self._settings.egress_proxy_server}
+        return await self._browser.new_context(**options)
 
     @staticmethod
     async def _perform_action(locator: Any, *, action: BrowserActionName, text: str | None, value: str | None) -> None:

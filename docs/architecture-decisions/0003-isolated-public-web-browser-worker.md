@@ -8,7 +8,7 @@ Accepted.
 
 Public web browsing runs in a separate `browser-worker` service, not inside `org-control`, Hermes, Telegram, or the Control Room.
 
-`org-control` owns policy, audit, approval, and action state. The browser worker owns only bounded page reads. It receives a URL and optional screenshot flag, creates a fresh Playwright Chromium context, extracts the page, and returns a bounded result.
+`org-control` owns policy, audit, approval, and action state. The browser worker owns only bounded page reads, page extraction, and approved single-step browser actions. It receives a URL and optional screenshot flag, creates a fresh Playwright Chromium context, routes the context through the internal egress proxy, extracts the page, and returns a bounded result.
 
 The browser worker must not receive:
 
@@ -32,6 +32,8 @@ The isolated worker lets routine public reads run autonomously while keeping dam
 - no downloads
 - no WebSockets
 - no service workers
+- every Playwright context uses `egress-proxy`
+- proxy-level public-target validation before outbound sockets
 - bounded text and screenshot output
 - no control-plane tokens in the worker environment
 

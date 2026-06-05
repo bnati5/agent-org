@@ -14,6 +14,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Local Control Room web UI for chat, dashboards, action creation, approvals, repair hints, and audit review.
 - Shared Hermes-compatible persistent memory across Telegram and Control Room.
 - Isolated Playwright browser worker for autonomous public-web reads, rendered markdown extraction, and supervised, human-approved single-action writes (click, type, select, submit).
+- Internal egress proxy that forces browser-worker web traffic through public-web target validation.
 
 ## What does not run yet
 
@@ -242,7 +243,7 @@ Actions map to four tiers:
 - `step_up`: high-impact or irreversible actions require the human-approval token (form submit, account creation tied to identity or payment, messaging real people, code patches that land, purchases, deletes).
 - `blocked`: never permitted (illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, self permission escalation).
 
-The next capabilities on the roadmap are an egress proxy hardening pass, an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, and parallel multi-agent execution. Local web search, task-aware model routing, and rendered markdown scraping are live foundation capabilities. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+The next capabilities on the roadmap are an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, and parallel multi-agent execution. Local web search, task-aware model routing, rendered markdown scraping, and egress proxy hardening are live foundation capabilities. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 Phase 0E now includes the first action ledger endpoints:
 
@@ -253,7 +254,7 @@ Phase 0E now includes the first action ledger endpoints:
 - `POST /v1/actions/{action_id}/reject`
 - `POST /v1/actions/{action_id}/execute`
 
-`web_search` executes through internal SearXNG and returns bounded public search results through `org-control`. `browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service. `web_scrape` extracts rendered public pages into bounded markdown, links, metadata, and optional screenshot output, then lets `org-control` run optional model cleanup. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. `browser_write` now executes one bounded browser action (click, type, select, or submit) on a public `http` or `https` page through the same isolated worker, but only after a human approves the proposed action; the worker keeps page loads read-only and opens the write window for a single approved step. Other higher-risk actions such as account creation and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
+`web_search` executes through internal SearXNG and returns bounded public search results through `org-control`. `browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service and internal `egress-proxy`. `web_scrape` extracts rendered public pages into bounded markdown, links, metadata, and optional screenshot output, then lets `org-control` run optional model cleanup. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. `browser_write` now executes one bounded browser action (click, type, select, or submit) on a public `http` or `https` page through the same isolated worker, but only after a human approves the proposed action; the worker keeps page loads read-only and opens the write window for a single approved step. Other higher-risk actions such as account creation and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
 Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions. Hermes reads this as `AGENT_ORG_CONTROL_HUMAN_TOKEN`, which `scripts\setup-org-control-token.ps1 -MirrorToHermes` mirrors into WSL2 without printing it.
 
 Use public browsing from Telegram:
