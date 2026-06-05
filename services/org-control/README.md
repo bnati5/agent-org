@@ -9,6 +9,7 @@ It owns:
 - Request IDs.
 - Supervisor orchestration.
 - The model gateway adapter boundary.
+- Task-aware local model alias routing.
 - Phase 0E action proposals and the local test-page action executor.
 
 It does not own:

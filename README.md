@@ -242,7 +242,7 @@ Actions map to four tiers:
 - `step_up`: high-impact or irreversible actions require the human-approval token (form submit, account creation tied to identity or payment, messaging real people, code patches that land, purchases, deletes).
 - `blocked`: never permitted (illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, self permission escalation).
 
-The next capabilities on the roadmap are LLM-clean scraping, an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, parallel multi-agent execution, and task-aware model routing. Local web search is the first live discovery tool. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+The next capabilities on the roadmap are LLM-clean scraping, an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, and parallel multi-agent execution. Local web search and task-aware model routing are live foundation capabilities. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 Phase 0E now includes the first action ledger endpoints:
 

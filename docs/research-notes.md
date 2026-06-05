@@ -152,3 +152,13 @@ Sources checked:
 - https://docs.searxng.org/admin/settings/settings.html
 - https://docs.searxng.org/admin/settings/settings_search.html
 - https://docs.searxng.org/admin/installation-docker
+
+## Phase 1B task-aware model routing
+
+- LiteLLM already exposes local aliases for default, reason, code, uncensored, and fast-router models.
+- The supervisor previously passed `agentorg-default` to all worker and manager calls.
+- Phase 1B keeps routing deterministic to avoid spending a model call just to pick a model.
+- Code-related requests route workers and manager synthesis to `agentorg-code`.
+- Planning and multi-worker synthesis route to `agentorg-reason`.
+- Simple research stays on `agentorg-default`.
+- `agentorg-fast-router` remains available but unused until ambiguous routing needs justify the extra call.

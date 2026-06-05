@@ -10,6 +10,7 @@ from org_control.graph.agents import build_workers
 from org_control.graph.state import SupervisorState
 from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
+from org_control.model_routing import select_manager_model, select_worker_model
 from org_control.models import AgentMessageRequest, AuditRecord, OrgResponse, PolicyDecision, WorkerResult
 from org_control.policies import evaluate_message
 
@@ -86,7 +87,7 @@ class SupervisorRunner:
         manager_result = self.llm.complete(
             system="You are the executive manager. Combine worker outputs into a concise response.",
             prompt=self._manager_prompt(state),
-            model=self.settings.default_model,
+            model=select_manager_model(self.settings, message=state["message"], worker_count=len(state["workers"])),
         )
         state["final_response"] = manager_result.content
         state["route"] = "final"
@@ -100,7 +101,12 @@ class SupervisorRunner:
 
     def _run_worker(self, state: SupervisorState, worker_name: str) -> SupervisorState:
         worker = self.workers[worker_name]
-        result = worker.run(state["message"], self.llm, memory_context=state["memory_context"])
+        result = worker.run(
+            state["message"],
+            self.llm,
+            memory_context=state["memory_context"],
+            model=select_worker_model(self.settings, worker_name=worker_name, message=state["message"]),
+        )
         state["workers"].append(result)
         state["visited_workers"].append(worker_name)
         decision = evaluate_message(
