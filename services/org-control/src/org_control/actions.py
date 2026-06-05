@@ -20,6 +20,7 @@ from org_control.models import (
     PolicyDecision,
 )
 from org_control.policies import evaluate_action_execution, evaluate_action_proposal
+from org_control.search import SearchExecutionError, SearchExecutor
 
 
 LOCAL_TEST_PAGE_OUTPUT = {
@@ -31,6 +32,7 @@ SECRET_KEY_PARTS = ("token", "secret", "password", "credential", "api_key", "api
 ACTION_RISK = {
     "browser_read": "low",
     "browser_write": "medium",
+    "web_search": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -53,10 +55,17 @@ def _redact_action_value(value):
 
 
 class ActionLedger:
-    def __init__(self, settings: Settings, audit: AuditLogger, browser: BrowserExecutor | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        audit: AuditLogger,
+        browser: BrowserExecutor | None = None,
+        search: SearchExecutor | None = None,
+    ):
         self.action_dir = settings.action_dir
         self.audit = audit
         self.browser = browser or BrowserExecutor(settings)
+        self.search = search or SearchExecutor(settings)
 
     def _safe_action_id(self, action_id: str) -> str | None:
         try:
@@ -283,6 +292,31 @@ class ActionLedger:
                 try:
                     output = self.browser.write_public_url(action.target, action.payload)
                 except BrowserExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "web_search":
+            limit = action.payload.get("limit", 5)
+            limit = limit if isinstance(limit, int) else 5
+            if request.dry_run:
+                output = {"dry_run": True, "query": action.target, "executor": "searxng", "limit": limit}
+            else:
+                try:
+                    output = self.search.search_web(action.target, limit=limit)
+                except SearchExecutionError as error:
                     failed_action = action.model_copy(
                         update={
                             "status": "failed",

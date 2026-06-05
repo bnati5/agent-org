@@ -135,6 +135,18 @@ jobs:
               raise SystemExit("browser-worker health check failed")
           PY
 
+      - name: Verify SearXNG health inside Compose
+        shell: bash
+        run: |
+          docker compose exec -T searxng python - <<'PY'
+          import urllib.request
+
+          with urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=5) as response:
+              payload = response.read().decode("utf-8").strip()
+          if payload != "OK":
+              raise SystemExit("SearXNG health check failed")
+          PY
+
       - name: Wait for Control Room page
         shell: bash
         run: |
@@ -175,6 +187,7 @@ jobs:
         run: |
           python - <<'PY'
           import json
+          import urllib.error
           import urllib.request
 
           HEADERS = {"X-Agent-Org-Token": "local-dev-placeholder"}
@@ -195,6 +208,21 @@ jobs:
           missing = expected - model_ids
           if missing:
               raise SystemExit(f"missing model aliases: {sorted(missing)}")
+
+          fake_token_query = "1234567890" + ":" + ("A" * 35)
+          body = json.dumps({"query": fake_token_query}).encode("utf-8")
+          request = urllib.request.Request(
+              "http://127.0.0.1:8000/v1/search",
+              data=body,
+              headers={"Content-Type": "application/json", **HEADERS},
+              method="POST",
+          )
+          try:
+              urllib.request.urlopen(request, timeout=10)
+              raise SystemExit("secret-like search query was not blocked")
+          except urllib.error.HTTPError as error:
+              if error.code != 400:
+                  raise
 
           body = json.dumps({
               "message": "Research constraints and plan implementation steps.",

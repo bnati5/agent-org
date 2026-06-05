@@ -13,6 +13,7 @@ services:
       MEMORY_DIR: /app/runtime/memory
       LITELLM_BASE_URL: http://litellm:4000/v1
       BROWSER_WORKER_URL: http://browser-worker:8100
+      SEARCH_PROVIDER_URL: http://searxng:8080
       ORG_CONTROL_DEFAULT_MODEL: ${ORG_CONTROL_DEFAULT_MODEL:-agentorg-default}
       ORG_CONTROL_REASON_MODEL: ${ORG_CONTROL_REASON_MODEL:-agentorg-reason}
       ORG_CONTROL_CODE_MODEL: ${ORG_CONTROL_CODE_MODEL:-agentorg-code}
@@ -28,6 +29,8 @@ services:
       litellm:
         condition: service_healthy
       browser-worker:
+        condition: service_healthy
+      searxng:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)\""]
@@ -49,6 +52,18 @@ services:
       - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  searxng:
+    image: docker.io/searxng/searxng@sha256:e9f02371d94e8cdcc2231c8987d88794654416774e12e47e82ae43943a1baa5a
+    restart: unless-stopped
+    volumes:
+      - ./infra/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)\""]
       interval: 15s
       timeout: 5s
       retries: 10

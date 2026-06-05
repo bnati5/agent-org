@@ -164,7 +164,7 @@ Invoke-Step "Docker health and loopback bindings" {
     if ($null -eq $services) {
         Fail "No Docker Compose services returned. Run docker compose up -d --build first."
     }
-    $expectedServices = @("org-control", "litellm")
+    $expectedServices = @("org-control", "litellm", "browser-worker", "searxng", "control-room")
     foreach ($expected in $expectedServices) {
         $service = @($services | Where-Object { $_.Service -eq $expected }) | Select-Object -First 1
         if ($null -eq $service) {
@@ -179,6 +179,9 @@ Invoke-Step "Docker health and loopback bindings" {
     }
     foreach ($service in @($services)) {
         foreach ($publisher in @($service.Publishers)) {
+            if ($null -eq $publisher -or [string]::IsNullOrWhiteSpace([string]$publisher.PublishedPort) -or [int]$publisher.PublishedPort -le 0) {
+                continue
+            }
             if ($publisher.URL -ne "127.0.0.1") {
                 Fail "Service $($service.Service) publishes $($publisher.PublishedPort) on $($publisher.URL), expected 127.0.0.1"
             }

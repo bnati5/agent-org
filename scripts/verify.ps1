@@ -181,6 +181,20 @@ Invoke-Step "API smoke tests" {
         Fail "Shared memory endpoint failed"
     }
 
+    $fakeTokenQuery = "1234567890" + ":" + ("A" * 35)
+    $blockedSearchBody = @{
+        query = $fakeTokenQuery
+    } | ConvertTo-Json
+    try {
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/search" -Headers $headers -ContentType "application/json" -Body $blockedSearchBody -TimeoutSec 5 | Out-Null
+        Fail "Search endpoint accepted a secret-like query"
+    }
+    catch {
+        if ($_.Exception.Response.StatusCode.value__ -ne 400) {
+            Fail "Search endpoint returned unexpected status for blocked query"
+        }
+    }
+
     $body = @{
         message = "Research constraints and plan implementation steps."
         department = "phase0"

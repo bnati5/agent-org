@@ -136,6 +136,18 @@ def test_telegram_tool_guard_allows_agentorg_browse():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_search():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_search",
+        args={"query": "agent org"},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_tool_guard_does_not_block_non_telegram_context():
     plugin = load_plugin()
 
@@ -167,6 +179,27 @@ def test_register_includes_agentorg_browse_tool():
     browse = next(tool for tool in tools if tool["name"] == "agentorg_browse")
     assert browse["schema"]["parameters"]["required"] == ["url"]
     assert browse["handler"] is plugin._handle_agentorg_browse
+
+
+def test_register_includes_agentorg_search_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    search = next(tool for tool in tools if tool["name"] == "agentorg_search")
+    assert search["schema"]["parameters"]["required"] == ["query"]
+    assert search["handler"] is plugin._handle_agentorg_search
 
 
 # Phase 0F: action approval command tests
@@ -213,6 +246,23 @@ _SAMPLE_EXECUTED_BROWSE_RESULT = {
         "text": "Readable page text",
         "final_url": "https://example.test/final",
     },
+}
+
+_SAMPLE_SEARCH_RESPONSE = {
+    "request_id": "req-search",
+    "action_id": "ffffffff-0000-0000-0000-000000000006",
+    "query": "agent org local search",
+    "results": [
+        {
+            "title": "Agent Org Search Result",
+            "url": "https://example.test/search-result",
+            "content": "Useful result snippet",
+            "engine": "duckduckgo",
+            "score": 1.0,
+        }
+    ],
+    "truncated": False,
+    "filtered_count": 0,
 }
 
 _SAMPLE_EXECUTED_RESULT = {
@@ -380,6 +430,63 @@ def test_agentorg_browse_tool_returns_bounded_redacted_output(monkeypatch):
     assert "x" * 64 not in json.dumps(result)
     assert "y" * 64 not in json.dumps(result)
     assert "z" * 64 not in json.dumps(result)
+
+
+def test_org_search_subcommand_calls_search_endpoint(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_SEARCH_RESPONSE)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("search agent org local search")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/search"
+    assert captured["method"] == "POST"
+    assert captured["payload"]["query"] == "agent org local search"
+    assert "request_id: req-search" in result
+    assert "Agent Org Search Result" in result
+    assert "https://example.test/search-result" in result
+
+
+def test_agentorg_search_tool_returns_bounded_redacted_output(monkeypatch):
+    plugin = load_plugin()
+    secret_response = {
+        **_SAMPLE_SEARCH_RESPONSE,
+        "query": "token=" + ("x" * 64),
+        "results": [
+            {
+                "title": "password=" + ("y" * 64),
+                "url": "https://example.test/?api_key=" + ("z" * 64),
+                "content": "token=" + ("a" * 64),
+                "engine": "duckduckgo",
+            }
+        ],
+    }
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda request, timeout: FakeResponse(secret_response))
+
+    result = json.loads(plugin._handle_agentorg_search({"query": "agent org"}))
+    dumped = json.dumps(result)
+
+    assert result["success"] is True
+    assert "[redacted]" in dumped
+    assert "x" * 64 not in dumped
+    assert "y" * 64 not in dumped
+    assert "z" * 64 not in dumped
+    assert "a" * 64 not in dumped
+
+
+def test_org_search_subcommand_returns_usage_without_query():
+    plugin = load_plugin()
+
+    result = plugin._handle_org_command("search")
+
+    assert "usage: /org search <query>" in result
 
 
 def test_org_browse_subcommand_formats_browser_worker_error_safely(monkeypatch):

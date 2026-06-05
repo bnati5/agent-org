@@ -71,6 +71,7 @@ The Docker proxy exposes only these browser-facing API paths:
 - `POST /api/actions/{action_id}/approve`
 - `POST /api/actions/{action_id}/reject`
 - `POST /api/actions/{action_id}/execute`
+- `POST /api/search`
 - `GET /api/audit/{request_id}`
 - `POST /api/org/request`
 
@@ -96,6 +97,7 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 - Let the operator ask follow-up questions about a selected outcome.
 - Explain the current agent roles so the operator knows what each part does.
 - Create proposed actions through `POST /api/actions/propose`.
+- Search the public web through `web_search`, which routes through `org-control` and internal SearXNG.
 - List pending, approved, completed, rejected, and blocked actions from `/api/actions`.
 - Approve or deny pending actions.
 - Execute an approved action when `org-control` has a safe executor for it.

@@ -63,6 +63,7 @@ docker compose down
 docker compose logs -f org-control
 docker compose logs -f litellm
 docker compose logs -f control-room
+docker compose logs -f searxng
 ```
 
 ## Health
@@ -72,6 +73,12 @@ curl http://127.0.0.1:8000/health
 curl http://127.0.0.1:8000/ready
 curl http://127.0.0.1:4000/health/readiness
 curl http://127.0.0.1:3000/
+```
+
+SearXNG has no published host port. Check it from inside Compose:
+
+```powershell
+docker compose exec -T searxng python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5).read().decode())"
 ```
 
 ## Local Control Room
@@ -101,6 +108,14 @@ Operator smoke path:
 3. Create a `browser_read` local test page action.
 4. Approve it, then execute it from Details.
 5. Load the audit by request id.
+
+Search smoke path:
+
+```powershell
+$token = (Get-Content .env | Where-Object { $_ -like 'ORG_CONTROL_GATEWAY_TOKEN=*' } | Select-Object -First 1) -replace '^ORG_CONTROL_GATEWAY_TOKEN=', ''
+$body = @{ query = 'local AI agent tools GitHub'; limit = 3 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/v1/search' -Headers @{ 'X-Agent-Org-Token' = $token } -ContentType 'application/json' -Body $body
+```
 
 ## Optional LiteLLM/Ollama smoke test
 
