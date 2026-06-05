@@ -15,6 +15,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Shared Hermes-compatible persistent memory across Telegram and Control Room.
 - Isolated Playwright browser worker for autonomous public-web reads, rendered markdown extraction, and supervised, human-approved single-action writes (click, type, select, submit).
 - Internal egress proxy that forces browser-worker web traffic through public-web target validation.
+- Opportunity Scout department: a parallel team (scout, scrape, triage, verify, report) that finds and ranks money and value opportunities and returns a summarized, sourced report through `POST /v1/opportunities/scan` and the Control Room.
 
 ## What does not run yet
 
@@ -243,7 +244,7 @@ Actions map to four tiers:
 - `step_up`: high-impact or irreversible actions require the human-approval token (form submit, account creation tied to identity or payment, messaging real people, code patches that land, purchases, deletes).
 - `blocked`: never permitted (illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, self permission escalation).
 
-The next capabilities on the roadmap are an opportunity-discovery department, an open-source tool scout with a sandboxed security lab, a nightly maintenance job, and parallel multi-agent execution. Local web search, task-aware model routing, rendered markdown scraping, and egress proxy hardening are live foundation capabilities. See [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+The Opportunity Scout department and bounded parallel multi-agent execution are now live, alongside local web search, task-aware model routing, rendered markdown scraping, and egress proxy hardening. The next capabilities on the roadmap are a daily-life assistant department, a nightly maintenance and self-improvement job, multi-step human-like browser workflows, and an open-source tool scout with a sandboxed security lab. The durable north star and ordered roadmap live in [docs/master-plan.md](docs/master-plan.md); the current slice is documented in [docs/phase2a-opportunity-department.md](docs/phase2a-opportunity-department.md). See also [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 Phase 0E now includes the first action ledger endpoints:
 
@@ -265,6 +266,16 @@ Use public browsing from Telegram:
 ```
 
 Use public browsing from the Control Room by opening `Tools`, choosing `Read website` or `Extract page`, and entering the URL.
+
+Run an opportunity scan from the Control Room by typing a topic into the Opportunity Scout panel and clicking `Find`, or call it directly:
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:8000/v1/opportunities/scan `
+  -Headers @{ "X-Agent-Org-Token" = "<token-if-configured>" } `
+  -ContentType application/json `
+  -Body '{"topic":"newsletter monetization for developers","max_leads":3}'
+```
 
 ## Example request
 

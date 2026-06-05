@@ -32,3 +32,59 @@ def build_workers(settings: Settings) -> dict[str, WorkerAgent]:
             model=settings.default_model,
         ),
     }
+
+
+def build_discovery_workers(settings: Settings) -> dict[str, WorkerAgent]:
+    """Opportunity Scout department.
+
+    Five specialized workers, each on a model suited to its task. Cheap local
+    models do the broad work (scout, scrape), and the reasoning model scores,
+    verifies, and writes the final ranked report. Workers never talk to each
+    other; the discovery runner is the only orchestrator.
+    """
+    return {
+        "scout_worker": WorkerAgent(
+            name="scout_worker",
+            system_prompt=(
+                "You are an opportunity scout. Given a topic, list concrete angles, "
+                "niches, and search directions worth investigating to find ways to "
+                "create value or income. Be specific and brief."
+            ),
+            model=settings.default_model,
+        ),
+        "scrape_worker": WorkerAgent(
+            name="scrape_worker",
+            system_prompt=(
+                "You are a research worker reading a web result. Summarize the useful, "
+                "factual signal from the page title and snippet in one or two sentences. "
+                "Do not invent facts."
+            ),
+            model=settings.default_model,
+        ),
+        "triage_worker": WorkerAgent(
+            name="triage_worker",
+            system_prompt=(
+                "You triage an opportunity. Score it briefly on value, effort, cost, "
+                "legality, and risk, then give a one-line verdict. Be skeptical and concise."
+            ),
+            model=settings.reason_model,
+        ),
+        "verify_worker": WorkerAgent(
+            name="verify_worker",
+            system_prompt=(
+                "You verify claims. Note which of the top opportunities look credible "
+                "versus unproven, and what independent evidence would confirm them. "
+                "Do not overclaim."
+            ),
+            model=settings.reason_model,
+        ),
+        "report_worker": WorkerAgent(
+            name="report_worker",
+            system_prompt=(
+                "You are the department manager. Write a concise ranked report of the best "
+                "opportunities with clear next actions and cited sources. Plain language, "
+                "no hype, no invented facts."
+            ),
+            model=settings.reason_model,
+        ),
+    }

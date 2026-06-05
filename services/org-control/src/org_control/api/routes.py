@@ -35,12 +35,16 @@ from org_control.models import (
     MemoryListResponse,
     MemoryRememberRequest,
     MemoryRememberResponse,
+    OpportunityScanRequest,
+    OpportunityScanResponse,
     OrgRequest,
     OrgResponse,
     PolicyDecision,
     PolicyEvaluationResponse,
     SearchRequest,
     SearchResponse,
+    WorkItem,
+    WorkItemsResponse,
 )
 from org_control.policies import evaluate_message
 
@@ -281,6 +285,59 @@ def create_router(
             request_id=result.action.request_id,
             action_id=result.action.action_id,
             **result.output,
+        )
+
+    @router.post(
+        "/v1/opportunities/scan",
+        response_model=OpportunityScanResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def opportunities_scan(request: OpportunityScanRequest) -> OpportunityScanResponse:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="opportunity_scan",
+                target=request.topic,
+                description=f"Scan opportunities for the topic from {request.source}.",
+                risk="low",
+                payload={"max_leads": request.max_leads},
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="opportunity scan failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
+        return OpportunityScanResponse(
+            request_id=result.action.request_id,
+            action_id=result.action.action_id,
+            **result.output,
+        )
+
+    @router.get("/v1/work-items", response_model=WorkItemsResponse, dependencies=[Depends(require_gateway_token)])
+    def work_items(limit: int | None = None) -> WorkItemsResponse:
+        bounded = settings.work_items_max if limit is None else max(1, min(limit, settings.work_items_max))
+        records = actions.recent(limit=bounded)
+        return WorkItemsResponse(
+            items=[
+                WorkItem(
+                    action_id=record.action_id,
+                    request_id=record.request_id,
+                    department=record.department,
+                    action_type=record.action_type,
+                    status=record.status,
+                    risk=record.risk,
+                    created_at=record.created_at,
+                    updated_at=record.updated_at,
+                    summary=summarize_message(f"{record.action_type} {record.target} {record.description}"),
+                )
+                for record in records
+            ]
         )
 
     @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
