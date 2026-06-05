@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Compass,
   Cpu,
   Eye,
   FileText,
@@ -23,6 +24,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Wrench,
   X,
   Zap,
@@ -103,6 +105,31 @@ type ChatMessage = {
   content: string;
   request_id?: string;
   workers?: WorkerResult[];
+};
+
+type OpportunityLead = {
+  title: string;
+  url: string;
+  snippet: string;
+  triage: string;
+  score: number | null;
+};
+
+type OpportunityStage = {
+  worker: string;
+  model_used: string;
+};
+
+type OpportunityScanResult = {
+  request_id: string;
+  action_id: string;
+  topic: string;
+  report: string;
+  leads: OpportunityLead[];
+  sources: string[];
+  stages: OpportunityStage[];
+  model_used: string;
+  truncated: boolean;
 };
 
 type ActionExecuteResponse = {
@@ -441,6 +468,7 @@ function actionVerb(actionType: string) {
     browser_write: "Write",
     web_search: "Search",
     web_scrape: "Extract",
+    opportunity_scan: "Scan opportunities",
     account_create: "Create account",
     message_send: "Send message",
   };
@@ -1790,6 +1818,154 @@ function OutcomesPanel({
   );
 }
 
+function OpportunityPanel({
+  scans,
+  busy,
+  onScan,
+  onAsk,
+}: {
+  scans: OpportunityScanResult[];
+  busy: boolean;
+  onScan: (topic: string) => void;
+  onAsk: (message: string) => void;
+}) {
+  const [topic, setTopic] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [question, setQuestion] = useState("");
+  const presets = [
+    "AI automation side hustles",
+    "Print-on-demand niches",
+    "Newsletter monetization",
+    "Underpriced freelance skills",
+  ];
+  const selected = scans.find((scan) => scan.action_id === selectedId) || scans[0] || null;
+
+  function scan(value = topic) {
+    const next = value.trim();
+    if (!next || busy) {
+      return;
+    }
+    onScan(next);
+    setTopic("");
+  }
+
+  function askAboutReport() {
+    if (!selected || !question.trim()) {
+      return;
+    }
+    onAsk(
+      `About the opportunity scan for "${selected.topic}". Report: ${summarizeText(selected.report, 600)}. My question: ${question.trim()}`,
+    );
+    setQuestion("");
+  }
+
+  return (
+    <MotionPanel className="simple-opportunity-panel" delay={0.1}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Opportunity scout</span>
+          <h2>Find ways to make money</h2>
+        </div>
+        <Compass size={19} />
+      </div>
+
+      <div className="opportunity-launch">
+        <input
+          value={topic}
+          onChange={(event) => setTopic(event.target.value)}
+          placeholder="Topic to scout, e.g. weekend micro-SaaS ideas"
+          aria-label="Opportunity topic"
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              scan();
+            }
+          }}
+        />
+        <button className="button primary" type="button" onClick={() => scan()} disabled={busy || !topic.trim()}>
+          <TrendingUp size={16} />
+          {busy ? "Scanning" : "Find"}
+        </button>
+      </div>
+      <div className="opportunity-presets" aria-label="Suggested topics">
+        {presets.map((preset) => (
+          <button type="button" key={preset} onClick={() => scan(preset)} disabled={busy}>
+            {preset}
+          </button>
+        ))}
+      </div>
+
+      {busy && (
+        <div className="opportunity-scanning" aria-live="polite">
+          <Radio size={15} />
+          <span>Scout, scraper, triage, verify, and report are working in parallel...</span>
+        </div>
+      )}
+
+      {scans.length === 0 ? (
+        <div className="empty-state compact">
+          No scans yet. Pick a topic and the discovery team returns a ranked, sourced report. Real money, posts, and account
+          actions still wait for your approval.
+        </div>
+      ) : (
+        <div className="outcome-layout">
+          <div className="outcome-list">
+            {scans.map((item) => (
+              <button
+                className={`outcome-row ${selected?.action_id === item.action_id ? "selected" : ""}`}
+                type="button"
+                key={item.action_id}
+                onClick={() => setSelectedId(item.action_id)}
+              >
+                <span className="status-pill executed">{item.leads.length} leads</span>
+                <strong>{summarizeText(item.topic, 70)}</strong>
+                <p>{summarizeText(item.report, 96)}</p>
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <div className="outcome-detail">
+              <span className="status-pill executed">{selected.sources.length} sources</span>
+              <h3>{selected.topic}</h3>
+              <p>{summarizeText(selected.report, 280)}</p>
+              <details>
+                <summary>Show full report</summary>
+                <pre>{selected.report}</pre>
+              </details>
+              {selected.leads.length > 0 && (
+                <div className="opportunity-leads">
+                  {selected.leads.map((lead, index) => (
+                    <div className="opportunity-lead" key={`${selected.action_id}-${index}`}>
+                      <strong>{lead.title || lead.url}</strong>
+                      {lead.snippet && <p>{summarizeText(lead.snippet, 160)}</p>}
+                      {lead.triage && <span className="opportunity-triage">{summarizeText(lead.triage, 160)}</span>}
+                      {lead.url && (
+                        <a href={lead.url} target="_blank" rel="noreferrer noopener">
+                          {lead.url}
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="outcome-question">
+                <input
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  placeholder="Ask about these opportunities"
+                  aria-label="Ask about opportunities"
+                />
+                <button className="button" type="button" onClick={askAboutReport} disabled={!question.trim()}>
+                  Ask
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
 function ToolsDrawer({
   open,
   onClose,
@@ -1920,6 +2096,8 @@ function App() {
   const [busyActionId, setBusyActionId] = useState("");
   const [busyRequest, setBusyRequest] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
+  const [opportunityScans, setOpportunityScans] = useState<OpportunityScanResult[]>([]);
+  const [busyScan, setBusyScan] = useState(false);
 
   const actionCounts = useMemo(() => countActions(actions), [actions]);
   const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
@@ -1928,7 +2106,7 @@ function App() {
   const hasSystemError = system.health === "error" || system.models === "error";
   const systemReady = system.health === "ok" && system.models === "ok";
   const hasPendingApproval = actionCounts.proposed > 0;
-  const motionActive = busyRequest || busyStatus || busyCreate || Boolean(busyActionId) || activeWorkCount > 0;
+  const motionActive = busyRequest || busyStatus || busyCreate || busyScan || Boolean(busyActionId) || activeWorkCount > 0;
   const attentionActive = hasPendingApproval || hasSystemError;
 
   function handleApiError(error: unknown) {
@@ -2082,6 +2260,23 @@ function App() {
       handleApiError(error);
     } finally {
       setBusyRequest(false);
+    }
+  }
+
+  async function runOpportunityScan(topic: string) {
+    setBusyScan(true);
+    try {
+      const result = await apiFetch<OpportunityScanResult>("/opportunities/scan", {
+        method: "POST",
+        body: JSON.stringify({ topic: topic.trim(), department: "discovery", source: "control_room" }),
+      });
+      setOpportunityScans((current) => [result, ...current].slice(0, 8));
+      setNotice(`Opportunity scan for "${result.topic}" returned ${result.leads.length} ranked leads.`);
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
+    } finally {
+      setBusyScan(false);
     }
   }
 
@@ -2261,6 +2456,12 @@ function App() {
             onReject={rejectAction}
             onSteer={(message) => void submitOrgRequest(message)}
             busyActionId={busyActionId}
+          />
+          <OpportunityPanel
+            scans={opportunityScans}
+            busy={busyScan}
+            onScan={(topic) => void runOpportunityScan(topic)}
+            onAsk={(message) => void submitOrgRequest(message)}
           />
         </div>
         <OutcomesPanel

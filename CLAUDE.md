@@ -1,6 +1,6 @@
 # Claude Code Instructions
 
-Follow `AGENTS.md` first.
+Follow `AGENTS.md` first. For mission, direction, and the next slice to build, read `docs/master-plan.md`.
 
 - Work from a feature branch.
 - Do not push directly to `main`.

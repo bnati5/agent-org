@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from org_control.audit import AuditLogger, redact_text, redact_value, summarize_message
 from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
+from org_control.graph.discovery import DiscoveryError, DiscoveryRunner
 from org_control.llm import LLMClient
 from org_control.models import (
     ActionDecisionRequest,
@@ -35,6 +36,7 @@ ACTION_RISK = {
     "browser_write": "medium",
     "web_search": "low",
     "web_scrape": "low",
+    "opportunity_scan": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -190,6 +192,13 @@ class ActionLedger:
             if request_id is None or action.request_id == request_id:
                 actions.append(action)
         return actions
+
+    def recent(self, limit: int = 50) -> list[ActionRecord]:
+        """Most recently updated actions, newest first, for the live work view."""
+        actions = self.list()
+        actions.sort(key=lambda action: action.updated_at, reverse=True)
+        bounded = max(1, limit)
+        return actions[:bounded]
 
     def approve(self, action_id: str, request: ActionDecisionRequest) -> ActionRecord | None:
         action = self.get(action_id)
@@ -349,6 +358,40 @@ class ActionLedger:
                 try:
                     output = self.search.search_web(action.target, limit=limit)
                 except SearchExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "opportunity_scan":
+            if request.dry_run:
+                output = {"dry_run": True, "topic": action.target, "executor": "discovery"}
+            else:
+                try:
+                    runner = DiscoveryRunner(
+                        self.settings,
+                        self.llm or LLMClient(self.settings),
+                        self.search,
+                        self.audit,
+                    )
+                    output = runner.run(
+                        topic=action.target,
+                        request_id=action.request_id,
+                        department=action.department,
+                        max_leads=int(action.payload.get("max_leads", self.settings.discovery_max_leads)),
+                    )
+                except DiscoveryError as error:
                     failed_action = action.model_copy(
                         update={
                             "status": "failed",

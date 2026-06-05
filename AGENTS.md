@@ -37,6 +37,14 @@ These damage-prevention controls are non-negotiable and cost nothing in capabili
 
 To add a capability: define the action type and its tier, add it to the proposal and execution policy with tests for every decision, implement an executor (in a separate hardened worker if it touches untrusted network content or code), expose it only through the `org-control` API, and ship it on a feature branch with a handoff note.
 
+## Master plan and continuation contract
+
+`docs/master-plan.md` is the north star: the mission, the capability-first operating principle, the org shape, and the ordered roadmap of slices. Any agent, or the system itself, should read it, pick the next unstarted slice, build it on a feature branch, and open a PR with verification evidence.
+
+- Current foundation: web search, public browser read, web scrape, supervised browser write, shared memory, task-aware model routing, and the Opportunity Scout department with bounded parallel execution.
+- Build the next slice in `docs/master-plan.md` rather than re-deriving direction. Reuse the department pattern documented there (specialized workers, a bounded `graph/pool.run_parallel` fan-out, a tiered action type with a test per decision, an executor, an `org-control` route, and a Control Room surface).
+- A new UI-reachable endpoint must be added to both `apps/control-room/nginx.conf` and `apps/control-room/vite.config.ts`. Both hold the proxy allowlist and the `/api` to `/v1` rewrite, so a missing entry returns 404.
+
 ## Phase boundary
 
 Phase 0 Connect proves the control plane shape only:

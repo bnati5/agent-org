@@ -38,6 +38,11 @@ class Settings:
     search_timeout_seconds: int = 20
     search_response_max_bytes: int = 192_000
     search_max_results: int = 5
+    discovery_max_parallel: int = 4
+    discovery_max_leads: int = 3
+    discovery_report_max_chars: int = 6_000
+    discovery_lead_snippet_max_chars: int = 600
+    work_items_max: int = 50
 
 
 def _int_env(name: str, default: int) -> int:
@@ -79,4 +84,9 @@ def get_settings() -> Settings:
         search_timeout_seconds=_int_env("SEARCH_TIMEOUT_SECONDS", 20),
         search_response_max_bytes=_int_env("SEARCH_RESPONSE_MAX_BYTES", 192_000),
         search_max_results=_int_env("SEARCH_MAX_RESULTS", 5),
+        discovery_max_parallel=_int_env("DISCOVERY_MAX_PARALLEL", 4),
+        discovery_max_leads=_int_env("DISCOVERY_MAX_LEADS", 3),
+        discovery_report_max_chars=_int_env("DISCOVERY_REPORT_MAX_CHARS", 6_000),
+        discovery_lead_snippet_max_chars=_int_env("DISCOVERY_LEAD_SNIPPET_MAX_CHARS", 600),
+        work_items_max=_int_env("WORK_ITEMS_MAX", 50),
     )

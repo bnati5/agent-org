@@ -230,6 +230,19 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="public web scrape is auto-approved within the isolated browser worker",
         )
 
+    if request.action_type == "opportunity_scan":
+        query_safe, reason = query_is_safe(request.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="opportunity scan composes auto-tier public reads and produces a report with no external writes",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -306,6 +319,16 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved web_scrape can execute in the isolated browser worker")
+
+    if action.action_type == "opportunity_scan":
+        query_safe, reason = query_is_safe(action.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved opportunity scan can execute the discovery department")
 
     return PolicyDecision(
         allowed=False,

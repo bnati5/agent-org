@@ -1258,6 +1258,7 @@ select:focus {
 
 .simple-chat-panel,
 .simple-now-panel,
+.simple-opportunity-panel,
 .simple-outcomes-panel {
   overflow: hidden;
 }
@@ -1423,6 +1424,107 @@ select:focus {
   grid-template-columns: 1fr auto;
   gap: 8px;
   margin-top: 10px;
+}
+
+.opportunity-launch {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.opportunity-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.opportunity-presets button {
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--ink-soft, #475467);
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease;
+}
+
+.opportunity-presets button:hover:not(:disabled) {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.opportunity-presets button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.opportunity-scanning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(109, 40, 217, 0.28);
+  border-radius: 8px;
+  background: rgba(109, 40, 217, 0.06);
+  color: #6d28d9;
+  font-size: 13px;
+}
+
+.opportunity-scanning svg {
+  animation: opportunity-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes opportunity-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+.opportunity-leads {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.opportunity-lead {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: #ffffff;
+}
+
+.opportunity-lead strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.opportunity-lead p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-soft, #475467);
+}
+
+.opportunity-triage {
+  font-size: 12px;
+  color: #6d28d9;
+}
+
+.opportunity-lead a {
+  font-size: 11px;
+  color: var(--accent, #2563eb);
+  word-break: break-all;
 }
 
 .simple-work-list {

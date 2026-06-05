@@ -245,6 +245,54 @@ class SearchResponse(BaseModel):
     filtered_count: int = 0
 
 
+class OpportunityScanRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=512)
+    max_leads: int = Field(default=3, ge=1, le=8)
+    department: str = Field(default="discovery", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+
+class OpportunityLead(BaseModel):
+    title: str
+    url: str
+    snippet: str = ""
+    triage: str = ""
+    score: float | None = None
+
+
+class OpportunityStage(BaseModel):
+    worker: str
+    model_used: str
+
+
+class OpportunityScanResponse(BaseModel):
+    request_id: str
+    action_id: str
+    topic: str
+    report: str
+    leads: list[OpportunityLead] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    stages: list[OpportunityStage] = Field(default_factory=list)
+    model_used: str = "none"
+    truncated: bool = False
+
+
+class WorkItem(BaseModel):
+    action_id: str
+    request_id: str
+    department: str
+    action_type: str
+    status: str
+    risk: str
+    created_at: datetime
+    updated_at: datetime
+    summary: str
+
+
+class WorkItemsResponse(BaseModel):
+    items: list[WorkItem] = Field(default_factory=list)
+
+
 ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
 ActionRisk = Literal["low", "medium", "high"]
 
