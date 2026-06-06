@@ -182,3 +182,26 @@ Sources checked:
 
 - https://playwright.dev/python/docs/api/class-browser
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods/CONNECT
+
+## Phase 2A.2 local deep researcher scan gate
+
+- `langchain-ai/local-deep-researcher` was cloned into ignored quarantine under `runtime/tool-lab/local-deep-researcher`.
+- The scanned commit was `e1721099870bb6169a8b30d11a43e1dd7a7853ab`.
+- The project license is MIT.
+- The callable graph entrypoint is `ollama_deep_researcher.graph:graph`.
+- `FETCH_FULL_PAGE=false` prevents the SearXNG code path from calling upstream `fetch_raw_content(url)`, but the source default is `True`, so the worker must set it explicitly.
+- Semgrep found 0 source findings.
+- pip-audit found 8 dependency vulnerabilities in 6 packages.
+- Trivy found 6 HIGH dependency findings in the upstream locked dependency set.
+- The adoption was stopped as-is per the approved scan gate.
+- Safe retry is `Phase 2A.2b`: keep the same source commit, resolve a worker-owned patched dependency lock, rescan that exact environment, and only then wire an internal-only worker into `org-control`.
+
+Blocking packages from the upstream locked set:
+
+- `langchain-classic 1.0.3`, fixed in `1.0.7`.
+- `langchain-core 1.3.0`, fixed in `1.3.3` or `0.3.85`.
+- `langsmith 0.7.31`, fixed in `0.8.0`.
+- `lxml 6.0.0`, fixed in `6.1.0`.
+- `urllib3 2.6.3`, fixed in `2.7.0`.
+- `aiohttp 3.13.4`, fixed in `3.14.0`.
+- `idna 3.10`, fixed in `3.15`.

@@ -55,25 +55,27 @@ table. Every capability is an action type behind the ledger, never a free-form c
 1. DONE Slice 2A: Opportunity Scout department + parallel execution spine, plus structured,
    ranked, actionable candidates (score, time-to-test, cost, legality, risk, evidence,
    sources, next actions). See `docs/phase2a-opportunity-department.md`.
-2. NEXT Slice 2A.2 (library-first): adopt an existing open-source deep-research engine as the
-   discovery brain instead of growing custom orchestration. Recommended:
-   `langchain-ai/local-deep-researcher` (MIT, LangGraph, runs on Ollama, supports SearXNG). It
-   must run inside a sandboxed worker that uses our internal SearXNG for search and routes any
-   page fetch through the `egress-proxy`/`browser-worker`. Never let it make direct,
-   uncontrolled web calls from the control plane. Gate adoption on a dependency and license
-   scan (the same lab planned in Slice 2E can do this). Map its cited report into the existing
-   `OpportunityCandidate` schema so the swap is invisible to the Control Room and the ledger.
-3. NEXT Slice 2B: Daily-life assistant department (research, summarize, draft replies). Reuse
+2. BLOCKED Slice 2A.2 (library-first): scan-gated adoption of
+   `langchain-ai/local-deep-researcher` at commit `e1721099870bb6169a8b30d11a43e1dd7a7853ab`
+   found HIGH dependency findings in the upstream locked dependency set. Do not wire that
+   lockfile into the control plane. See `docs/phase2a2-local-deep-researcher.md`.
+3. NEXT Slice 2A.2b: retry `local-deep-researcher` adoption with the same source commit but a
+   worker-owned patched dependency lock. Force patched versions for the vulnerable packages,
+   rescan the exact resolved worker environment, then add the internal-only worker if the scan
+   gate is clean. The worker must use internal SearXNG, set `FETCH_FULL_PAGE=false`, receive no
+   secrets, publish no host ports, and map cited reports into the existing
+   `OpportunityCandidate` schema.
+4. NEXT Slice 2B: Daily-life assistant department (research, summarize, draft replies). Reuse
    the discovery spine: specialized workers behind a new department route and action type.
-3. Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
+5. Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
    dependency and test audits and opens fix-PRs. It proposes, it never auto-merges.
-4. Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
+6. Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
    sessions promoted to unattended only after several clean approved runs.
-5. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
+7. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
    into ignored quarantine, run read-only scanners in a network-isolated hardened worker, gate
    a developer patch at `step_up`. Scan-only first, patch-and-promote second. Never execute
    cloned code in `org-control`. Roadmap-flagged high risk; do not rush.
-6. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
+8. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
    paper-trading is allowed; real money movement stays `step_up`.
 
 ## How to add a department (the repeatable pattern)
