@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from org_control.audit import AuditLogger, redact_text, redact_value, summarize_message
 from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
+from org_control.deep_research import DeepResearchExecutionError, DeepResearchExecutor
 from org_control.graph.discovery import DiscoveryError, DiscoveryRunner
 from org_control.llm import LLMClient
 from org_control.models import (
@@ -66,6 +67,7 @@ class ActionLedger:
         browser: BrowserExecutor | None = None,
         search: SearchExecutor | None = None,
         llm: LLMClient | None = None,
+        deep_research: DeepResearchExecutor | None = None,
     ):
         self.settings = settings
         self.action_dir = settings.action_dir
@@ -73,6 +75,7 @@ class ActionLedger:
         self.browser = browser or BrowserExecutor(settings)
         self.search = search or SearchExecutor(settings)
         self.llm = llm
+        self.deep_research = deep_research or DeepResearchExecutor(settings)
 
     def _safe_action_id(self, action_id: str) -> str | None:
         try:
@@ -375,22 +378,31 @@ class ActionLedger:
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
         elif action.action_type == "opportunity_scan":
+            max_leads = int(action.payload.get("max_leads", self.settings.discovery_max_leads))
             if request.dry_run:
-                output = {"dry_run": True, "topic": action.target, "executor": "discovery"}
+                output = {
+                    "dry_run": True,
+                    "topic": action.target,
+                    "executor": self.settings.discovery_engine
+                    if self.settings.discovery_engine == "local_deep_researcher"
+                    else "discovery",
+                }
             else:
                 try:
-                    runner = DiscoveryRunner(
-                        self.settings,
-                        self.llm or LLMClient(self.settings),
-                        self.search,
-                        self.audit,
-                    )
-                    output = runner.run(
-                        topic=action.target,
-                        request_id=action.request_id,
-                        department=action.department,
-                        max_leads=int(action.payload.get("max_leads", self.settings.discovery_max_leads)),
-                    )
+                    if self.settings.discovery_engine == "local_deep_researcher":
+                        try:
+                            output = self.deep_research.scan(
+                                topic=action.target,
+                                request_id=action.request_id,
+                                department=action.department,
+                                max_leads=max_leads,
+                            )
+                        except DeepResearchExecutionError:
+                            output = self._run_builtin_discovery(action=action, max_leads=max_leads)
+                            output["engine_used"] = "builtin_fallback"
+                    else:
+                        output = self._run_builtin_discovery(action=action, max_leads=max_leads)
+                        output["engine_used"] = "builtin"
                 except DiscoveryError as error:
                     failed_action = action.model_copy(
                         update={
@@ -427,6 +439,20 @@ class ActionLedger:
         action = self._write(action)
         self._audit(action=action, event_type="action_executed", allowed=True, reason=decision.reason, actor=request.actor)
         return ActionExecuteResponse(action=action, output=output)
+
+    def _run_builtin_discovery(self, *, action: ActionRecord, max_leads: int) -> dict:
+        runner = DiscoveryRunner(
+            self.settings,
+            self.llm or LLMClient(self.settings),
+            self.search,
+            self.audit,
+        )
+        return runner.run(
+            topic=action.target,
+            request_id=action.request_id,
+            department=action.department,
+            max_leads=max_leads,
+        )
 
     def _clean_scrape_output(self, output: dict) -> dict:
         markdown = str(output.get("markdown") or output.get("text") or "")

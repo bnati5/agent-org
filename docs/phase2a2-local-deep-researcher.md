@@ -1,6 +1,6 @@
 # Phase 2A.2 Local Deep Researcher Adapter
 
-Status: blocked as-is
+Status: patched adapter implemented
 
 ## Decision
 
@@ -109,4 +109,47 @@ Create a follow-up slice, `Phase 2A.2b`, with these constraints:
 
 ## Current Outcome
 
-No runtime code was changed in this slice. `POST /v1/opportunities/scan` remains on the existing built-in Opportunity Scout engine from Slice 2A.
+The as-is adoption was blocked. The safe retry was implemented in Phase 2A.2b with a worker-owned patched dependency lock.
+
+## Patched Adapter
+
+The patched adapter keeps the same source commit and adds worker-owned dependency constraints. The patched resolved environment was scanned before implementation:
+
+- pip-audit: no known vulnerabilities found.
+- Trivy: no HIGH or CRITICAL findings.
+- Semgrep: upstream source scan found 0 findings, and the patched retry did not change upstream source.
+
+Patched dependency floor:
+
+- `aiohttp>=3.14.0`
+- `idna>=3.15`
+- `langchain-core>=1.3.3`
+- `langchain-classic>=1.0.7`
+- `langsmith>=0.8.0`
+- `lxml>=6.1.0`
+- `urllib3>=2.7.0`
+
+Tracked implementation:
+
+- `services/deep-research-worker/`
+- `services/org-control/src/org_control/deep_research.py`
+- `DISCOVERY_ENGINE=builtin|local_deep_researcher`
+- `DEEP_RESEARCH_WORKER_URL=http://deep-research-worker:8200`
+
+The public interface stays `POST /v1/opportunities/scan`. `engine_used` is additive and reports one of:
+
+- `builtin`
+- `local_deep_researcher`
+- `builtin_fallback`
+
+The worker is internal-only and receives no org-control gateway token, human approval token, paid provider keys, repo mount, private runtime mount, or published host port.
+
+The worker forces:
+
+- `SEARCH_API=searxng`
+- `SEARXNG_URL=http://searxng:8080`
+- `FETCH_FULL_PAGE=false`
+- `LLM_PROVIDER=ollama`
+- `OLLAMA_BASE_URL=http://host.docker.internal:11434/`
+
+If `DISCOVERY_ENGINE=local_deep_researcher` and the worker fails, org-control falls back to the built-in DiscoveryRunner and marks the result as `engine_used=builtin_fallback`.

@@ -205,3 +205,15 @@ Blocking packages from the upstream locked set:
 - `urllib3 2.6.3`, fixed in `2.7.0`.
 - `aiohttp 3.13.4`, fixed in `3.14.0`.
 - `idna 3.10`, fixed in `3.15`.
+
+## Phase 2A.2b patched local deep researcher adapter
+
+- The retry kept source commit `e1721099870bb6169a8b30d11a43e1dd7a7853ab`.
+- The worker owns its dependency lock instead of using upstream `uv.lock`.
+- Patched constraints force fixed versions for `aiohttp`, `idna`, `langchain-core`, `langchain-classic`, `langsmith`, `lxml`, and `urllib3`.
+- The patched dependency graph passed pip-audit with no known vulnerabilities.
+- The patched dependency graph passed Trivy with no HIGH or CRITICAL findings.
+- The worker is internal-only, has no published host port, no `.env`, no control-plane tokens, no paid provider keys, no repo mount, and no private runtime mount.
+- `org-control` keeps `DISCOVERY_ENGINE=builtin` as the default offline-safe engine.
+- `DISCOVERY_ENGINE=local_deep_researcher` calls the worker and falls back to the built-in DiscoveryRunner as `engine_used=builtin_fallback` if the worker is unavailable.
+- Control Room displays `engine_used` without changing the scan workflow.

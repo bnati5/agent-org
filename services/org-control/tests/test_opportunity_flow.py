@@ -50,6 +50,7 @@ def test_opportunity_scan_returns_ranked_report_with_sources(tmp_path, monkeypat
     assert response.status_code == 200
     body = response.json()
     assert body["topic"] == "side hustles for developers"
+    assert body["engine_used"] == "builtin"
     assert body["report"]
     assert len(body["leads"]) == 2
     assert body["sources"] == ["https://example.com/newsletter", "https://example.com/pod"]

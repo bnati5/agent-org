@@ -1496,6 +1496,17 @@ select:focus {
   margin: 10px 0;
 }
 
+.opportunity-engine {
+  display: inline-flex;
+  width: fit-content;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--accent, #2563eb);
+  background: rgba(239, 246, 255, 0.76);
+}
+
 .opportunity-candidate {
   display: grid;
   gap: 6px;

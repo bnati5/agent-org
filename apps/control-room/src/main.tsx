@@ -143,6 +143,7 @@ type OpportunityScanResult = {
   sources: string[];
   stages: OpportunityStage[];
   model_used: string;
+  engine_used: string;
   truncated: boolean;
 };
 
@@ -1939,6 +1940,7 @@ function OpportunityPanel({
           {selected && (
             <div className="outcome-detail">
               <span className="status-pill executed">{selected.sources.length} sources</span>
+              <span className="opportunity-engine">engine: {selected.engine_used}</span>
               <h3>{selected.topic}</h3>
               <p>{summarizeText(selected.report, 280)}</p>
               <details>
@@ -2310,7 +2312,9 @@ function App() {
         body: JSON.stringify({ topic: topic.trim(), department: "discovery", source: "control_room" }),
       });
       setOpportunityScans((current) => [result, ...current].slice(0, 8));
-      setNotice(`Opportunity scan for "${result.topic}" returned ${result.leads.length} ranked leads.`);
+      setNotice(
+        `Opportunity scan for "${result.topic}" returned ${result.leads.length} ranked leads using ${result.engine_used}.`,
+      );
       await refreshActions();
     } catch (error) {
       handleApiError(error);

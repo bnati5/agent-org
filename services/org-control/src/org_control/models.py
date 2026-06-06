@@ -288,6 +288,7 @@ class OpportunityScanResponse(BaseModel):
     sources: list[str] = Field(default_factory=list)
     stages: list[OpportunityStage] = Field(default_factory=list)
     model_used: str = "none"
+    engine_used: str = "builtin"
     truncated: bool = False
 
 

@@ -14,6 +14,11 @@ services:
       LITELLM_BASE_URL: http://litellm:4000/v1
       BROWSER_WORKER_URL: http://browser-worker:8100
       SEARCH_PROVIDER_URL: http://searxng:8080
+      DISCOVERY_ENGINE: ${DISCOVERY_ENGINE:-builtin}
+      DEEP_RESEARCH_WORKER_URL: http://deep-research-worker:8200
+      DEEP_RESEARCH_WORKER_TIMEOUT_SECONDS: ${DEEP_RESEARCH_WORKER_TIMEOUT_SECONDS:-90}
+      DEEP_RESEARCH_WORKER_RESPONSE_MAX_BYTES: ${DEEP_RESEARCH_WORKER_RESPONSE_MAX_BYTES:-256000}
+      DEEP_RESEARCH_MAX_LOOPS: ${DEEP_RESEARCH_MAX_LOOPS:-2}
       ORG_CONTROL_DEFAULT_MODEL: ${ORG_CONTROL_DEFAULT_MODEL:-agentorg-default}
       ORG_CONTROL_REASON_MODEL: ${ORG_CONTROL_REASON_MODEL:-agentorg-reason}
       ORG_CONTROL_CODE_MODEL: ${ORG_CONTROL_CODE_MODEL:-agentorg-code}
@@ -29,6 +34,8 @@ services:
       litellm:
         condition: service_healthy
       browser-worker:
+        condition: service_healthy
+      deep-research-worker:
         condition: service_healthy
       searxng:
         condition: service_healthy
@@ -62,6 +69,36 @@ services:
       - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  deep-research-worker:
+    build:
+      context: ./services/deep-research-worker
+    restart: unless-stopped
+    environment:
+      SEARCH_API: searxng
+      SEARXNG_URL: http://searxng:8080
+      LLM_PROVIDER: ollama
+      OLLAMA_BASE_URL: ${DEEP_RESEARCH_OLLAMA_BASE_URL:-http://host.docker.internal:11434/}
+      LOCAL_LLM: ${DEEP_RESEARCH_LOCAL_LLM:-qwen3:8b}
+      FETCH_FULL_PAGE: "false"
+      MAX_WEB_RESEARCH_LOOPS: ${DEEP_RESEARCH_MAX_LOOPS:-2}
+      DEEP_RESEARCH_REPORT_MAX_CHARS: ${DEEP_RESEARCH_REPORT_MAX_CHARS:-6000}
+      DEEP_RESEARCH_SOURCE_MAX: ${DEEP_RESEARCH_SOURCE_MAX:-12}
+    depends_on:
+      searxng:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/health', timeout=2)\""]
       interval: 15s
       timeout: 5s
       retries: 10

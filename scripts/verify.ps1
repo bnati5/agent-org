@@ -59,6 +59,16 @@ Invoke-Step "Egress proxy tests" {
     }
 }
 
+Invoke-Step "Deep research worker tests" {
+    Push-Location "services/deep-research-worker"
+    try {
+        uv run --frozen --extra dev pytest
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 Invoke-Step "Control Room frontend checks" {
     Push-Location "apps/control-room"
     try {
@@ -194,6 +204,10 @@ Invoke-Step "API smoke tests" {
     docker compose exec -T egress-proxy python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8899/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
     if ($LASTEXITCODE -ne 0) {
         Fail "Egress proxy health check failed"
+    }
+    docker compose exec -T deep-research-worker python -c "import json, urllib.request; payload=json.loads(urllib.request.urlopen('http://127.0.0.1:8200/health', timeout=5).read().decode('utf-8')); assert payload.get('status') == 'ok'"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Deep research worker health check failed"
     }
 @'
 import socket
