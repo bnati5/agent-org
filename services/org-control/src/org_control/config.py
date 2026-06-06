@@ -42,6 +42,11 @@ class Settings:
     discovery_max_leads: int = 3
     discovery_report_max_chars: int = 6_000
     discovery_lead_snippet_max_chars: int = 600
+    discovery_engine: str = "builtin"
+    deep_research_worker_url: str = "http://deep-research-worker:8200"
+    deep_research_worker_timeout_seconds: int = 90
+    deep_research_worker_response_max_bytes: int = 256_000
+    deep_research_max_loops: int = 2
     work_items_max: int = 50
 
 
@@ -88,5 +93,10 @@ def get_settings() -> Settings:
         discovery_max_leads=_int_env("DISCOVERY_MAX_LEADS", 3),
         discovery_report_max_chars=_int_env("DISCOVERY_REPORT_MAX_CHARS", 6_000),
         discovery_lead_snippet_max_chars=_int_env("DISCOVERY_LEAD_SNIPPET_MAX_CHARS", 600),
+        discovery_engine=os.getenv("DISCOVERY_ENGINE", "builtin"),
+        deep_research_worker_url=os.getenv("DEEP_RESEARCH_WORKER_URL", "http://deep-research-worker:8200"),
+        deep_research_worker_timeout_seconds=_int_env("DEEP_RESEARCH_WORKER_TIMEOUT_SECONDS", 90),
+        deep_research_worker_response_max_bytes=_int_env("DEEP_RESEARCH_WORKER_RESPONSE_MAX_BYTES", 256_000),
+        deep_research_max_loops=max(1, min(_int_env("DEEP_RESEARCH_MAX_LOOPS", 2), 4)),
         work_items_max=_int_env("WORK_ITEMS_MAX", 50),
     )
