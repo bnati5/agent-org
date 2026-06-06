@@ -3,12 +3,15 @@ from __future__ import annotations
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
+from org_control.audit import contains_secret_like_text
 from org_control.models import ActionProposalRequest, ActionRecord, AgentMessageRequest, PolicyDecision
 from org_control.search import query_is_safe
 
 
 MANAGERS = {"executive_manager", "department_manager", "same_department_manager"}
 WORKERS = {"research_worker", "planning_worker", "worker_agent"}
+DAILY_MAX_URLS = 3
+DAILY_MAX_CONTENT_CHARS = 20_000
 
 
 def _role(agent: str) -> str:
@@ -67,6 +70,27 @@ def _valid_browser_write_payload(payload: dict) -> tuple[bool, str]:
         if not isinstance(value, str) or len(value) > 512:
             return False, "browser_write select action requires bounded value"
     return True, "browser_write payload is valid"
+
+
+def _valid_daily_payload(payload: dict) -> tuple[bool, str]:
+    urls = payload.get("urls", [])
+    if not isinstance(urls, list):
+        return False, "daily_assist payload urls must be a list"
+    if len(urls) > DAILY_MAX_URLS:
+        return False, "daily_assist accepts at most three URLs"
+    for url in urls:
+        if not isinstance(url, str):
+            return False, "daily_assist URLs must be strings"
+        valid_target, reason = _public_web_target(url)
+        if not valid_target:
+            return False, reason
+    content_chars = payload.get("content_chars", 0)
+    if not isinstance(content_chars, int) or content_chars < 0 or content_chars > DAILY_MAX_CONTENT_CHARS:
+        return False, "daily_assist pasted content is too large"
+    content_sample = payload.get("content_sample", "")
+    if isinstance(content_sample, str) and contains_secret_like_text(content_sample):
+        return False, "daily_assist pasted content contains secret-shaped text"
+    return True, "daily_assist payload is valid"
 
 
 def evaluate_message(request: AgentMessageRequest) -> PolicyDecision:
@@ -243,6 +267,26 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="opportunity scan composes auto-tier public reads and produces a report with no external writes",
         )
 
+    if request.action_type == "daily_assist":
+        query_safe, reason = query_is_safe(request.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_daily_payload(request.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="daily assistant is draft-only and performs no external writes",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -329,6 +373,23 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved opportunity scan can execute the discovery department")
+
+    if action.action_type == "daily_assist":
+        query_safe, reason = query_is_safe(action.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_daily_payload(action.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved daily assistant can execute draft-only work")
 
     return PolicyDecision(
         allowed=False,

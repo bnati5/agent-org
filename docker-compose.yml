@@ -11,6 +11,11 @@ services:
       AUDIT_DIR: /app/runtime/audit
       ACTION_DIR: /app/runtime/actions
       MEMORY_DIR: /app/runtime/memory
+      DAILY_INPUT_DIR: /app/runtime/daily-inputs
+      DAILY_CONTENT_MAX_CHARS: ${DAILY_CONTENT_MAX_CHARS:-20000}
+      DAILY_CONTEXT_MAX_CHARS: ${DAILY_CONTEXT_MAX_CHARS:-8000}
+      DAILY_RESULT_MAX_CHARS: ${DAILY_RESULT_MAX_CHARS:-4000}
+      DAILY_MAX_URLS: ${DAILY_MAX_URLS:-3}
       LITELLM_BASE_URL: http://litellm:4000/v1
       BROWSER_WORKER_URL: http://browser-worker:8100
       SEARCH_PROVIDER_URL: http://searxng:8080
@@ -30,6 +35,7 @@ services:
       - ./runtime/audit:/app/runtime/audit
       - ./runtime/actions:/app/runtime/actions
       - ./runtime/memory:/app/runtime/memory
+      - ./runtime/daily-inputs:/app/runtime/daily-inputs
     depends_on:
       litellm:
         condition: service_healthy

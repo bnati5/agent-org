@@ -66,6 +66,7 @@ The Docker proxy exposes only these browser-facing API paths:
 - `GET /api/health`
 - `GET /api/models`
 - `GET /api/actions`
+- `GET /api/work-items`
 - `POST /api/actions/propose`
 - `GET /api/actions/{action_id}`
 - `POST /api/actions/{action_id}/approve`
@@ -73,6 +74,8 @@ The Docker proxy exposes only these browser-facing API paths:
 - `POST /api/actions/{action_id}/execute`
 - `POST /api/browser/read`
 - `POST /api/search`
+- `POST /api/daily/assist`
+- `POST /api/opportunities/scan`
 - `GET /api/audit/{request_id}`
 - `POST /api/org/request`
 

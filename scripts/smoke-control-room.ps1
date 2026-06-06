@@ -119,6 +119,23 @@ Invoke-Step "Control Room org request path" {
     }
 }
 
+Invoke-Step "Control Room daily assistant path" {
+    $dailyBody = @{
+        task = "summarize and draft a concise reply"
+        content = "Jordan asked whether I can review the note tomorrow. Draft a short yes."
+        tone = "concise"
+        source = "control_room_smoke"
+    } | ConvertTo-Json
+
+    $response = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/daily/assist" -ContentType "application/json" -Body $dailyBody -TimeoutSec 20
+    if (-not $response.request_id -or -not $response.action_id -or -not $response.summary -or -not $response.draft_reply) {
+        Fail "Control Room daily assistant path did not return the expected draft result"
+    }
+    if (@($response.next_actions).Count -lt 1) {
+        Fail "Control Room daily assistant path did not return next actions"
+    }
+}
+
 Invoke-Step "Control Room approval path" {
     $actionBody = @{
         proposer = "control_room"

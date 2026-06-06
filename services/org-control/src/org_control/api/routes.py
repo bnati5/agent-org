@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from secrets import compare_digest
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from org_control.actions import ActionLedger
 from org_control.audit import AuditLogger, summarize_message
 from org_control.config import Settings
+from org_control.graph.daily import daily_content_is_safe
 from org_control.graph.supervisor import SupervisorRunner
 from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
@@ -29,6 +32,8 @@ from org_control.models import (
     BrowserExtractResponse,
     BrowserReadRequest,
     BrowserReadResponse,
+    DailyAssistRequest,
+    DailyAssistResponse,
     HealthResponse,
     ModelInfo,
     MemoryEntry,
@@ -314,6 +319,77 @@ def create_router(
         if "error" in result.output:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
         return OpportunityScanResponse(
+            request_id=result.action.request_id,
+            action_id=result.action.action_id,
+            **result.output,
+        )
+
+    def _write_daily_content(content: str | None) -> str:
+        if not content:
+            return ""
+        settings.daily_input_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=settings.daily_input_dir,
+            delete=False,
+            prefix="daily-",
+            suffix=".txt",
+        ) as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+            return str(handle.name)
+
+    def _delete_daily_content_path(content_path: str) -> None:
+        if not content_path:
+            return
+        try:
+            os.unlink(content_path)
+        except OSError:
+            pass
+
+    @router.post("/v1/daily/assist", response_model=DailyAssistResponse, dependencies=[Depends(require_gateway_token)])
+    def daily_assist(request: DailyAssistRequest) -> DailyAssistResponse:
+        content = request.content or ""
+        safe_content, content_reason = daily_content_is_safe(content)
+        if not safe_content:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=content_reason)
+        content_path = _write_daily_content(content)
+        try:
+            action = actions.propose(
+                ActionProposalRequest(
+                    proposer="org_control",
+                    department=request.department,
+                    action_type="daily_assist",
+                    target=request.task,
+                    description=f"Run draft-only daily assistant from {request.source}.",
+                    risk="low",
+                    payload={
+                        "content_path": content_path,
+                        "content_chars": len(content),
+                        "has_content": bool(content),
+                        "urls": request.urls,
+                        "tone": request.tone,
+                        "source": request.source,
+                    },
+                )
+            )
+            if not action.decision.allowed:
+                _delete_daily_content_path(content_path)
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+            if action.status != "approved":
+                _delete_daily_content_path(content_path)
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+            result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        except Exception:
+            _delete_daily_content_path(content_path)
+            raise
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="daily assistant failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
+        return DailyAssistResponse(
             request_id=result.action.request_id,
             action_id=result.action.action_id,
             **result.output,

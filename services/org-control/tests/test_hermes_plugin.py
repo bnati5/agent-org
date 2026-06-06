@@ -160,6 +160,18 @@ def test_telegram_tool_guard_allows_agentorg_extract():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_assist():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_assist",
+        args={"task": "draft a reply"},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_tool_guard_does_not_block_non_telegram_context():
     plugin = load_plugin()
 
@@ -233,6 +245,62 @@ def test_register_includes_agentorg_extract_tool():
     extract = next(tool for tool in tools if tool["name"] == "agentorg_extract")
     assert extract["schema"]["parameters"]["required"] == ["url"]
     assert extract["handler"] is plugin._handle_agentorg_extract
+
+
+def test_register_includes_agentorg_assist_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    assist = next(tool for tool in tools if tool["name"] == "agentorg_assist")
+    assert assist["schema"]["parameters"]["required"] == ["task"]
+    assert assist["handler"] is plugin._handle_agentorg_assist
+
+
+def test_org_assist_command_posts_to_daily_assist(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(
+            {
+                "request_id": "daily-req",
+                "action_id": "daily-action",
+                "task": "draft a reply",
+                "summary": "Summarized.",
+                "draft_reply": "Thanks for the update.",
+                "key_points": ["Point one"],
+                "open_questions": [],
+                "next_actions": ["Review the draft."],
+                "sources": [],
+                "stages": [],
+                "model_used": "stub",
+                "truncated": False,
+            }
+        )
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    output = plugin._handle_org_command("assist draft a reply")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/daily/assist"
+    assert captured["payload"]["task"] == "draft a reply"
+    assert captured["payload"]["department"] == "daily_life"
+    assert "daily-req" in output
+    assert "Thanks for the update." in output
 
 
 # Phase 0F: action approval command tests
