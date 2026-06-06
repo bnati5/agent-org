@@ -12,6 +12,8 @@ services:
       ACTION_DIR: /app/runtime/actions
       MEMORY_DIR: /app/runtime/memory
       DAILY_INPUT_DIR: /app/runtime/daily-inputs
+      MAINTENANCE_DIR: /app/runtime/maintenance
+      SKILL_DRAFTS_DIR: /app/runtime/skill-drafts
       DAILY_CONTENT_MAX_CHARS: ${DAILY_CONTENT_MAX_CHARS:-20000}
       DAILY_CONTEXT_MAX_CHARS: ${DAILY_CONTEXT_MAX_CHARS:-8000}
       DAILY_RESULT_MAX_CHARS: ${DAILY_RESULT_MAX_CHARS:-4000}
@@ -36,6 +38,8 @@ services:
       - ./runtime/actions:/app/runtime/actions
       - ./runtime/memory:/app/runtime/memory
       - ./runtime/daily-inputs:/app/runtime/daily-inputs
+      - ./runtime/maintenance:/app/runtime/maintenance
+      - ./runtime/skill-drafts:/app/runtime/skill-drafts
     depends_on:
       litellm:
         condition: service_healthy

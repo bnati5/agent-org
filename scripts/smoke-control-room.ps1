@@ -72,6 +72,7 @@ Invoke-Step "Control Room API proxy" {
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/not-allowlisted" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/org/agent-message" -ExpectedStatus 404
     Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/browser/extract" -ExpectedStatus 404
+    Assert-HttpStatus -Uri "http://127.0.0.1:3000/api/maintenance/raw" -ExpectedStatus 404
 
     $fakeTokenQuery = "1234567890" + ":" + ("A" * 35)
     $blockedSearchBody = @{
@@ -133,6 +134,21 @@ Invoke-Step "Control Room daily assistant path" {
     }
     if (@($response.next_actions).Count -lt 1) {
         Fail "Control Room daily assistant path did not return next actions"
+    }
+}
+
+Invoke-Step "Control Room maintenance path" {
+    $review = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/maintenance/review" -ContentType "application/json" -Body "{}" -TimeoutSec 15
+    if (-not $review.request_id -or -not $review.action_id -or -not $review.report_id) {
+        Fail "Control Room maintenance review did not return report identifiers"
+    }
+    if (-not $review.summary -or @($review.checks).Count -lt 1) {
+        Fail "Control Room maintenance review did not return checks"
+    }
+
+    $latest = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/maintenance/reports/latest" -TimeoutSec 10
+    if (-not $latest.report -or $latest.report.report_id -ne $review.report_id) {
+        Fail "Control Room latest maintenance report did not match the review"
     }
 }
 

@@ -227,3 +227,19 @@ Blocking packages from the upstream locked set:
 - Action payloads and audit logs store metadata and bounded outputs only, not the raw paste.
 - Public URL context uses the existing browser-worker extraction path and existing public URL validation.
 - Draft replies remain copyable text. A future send action must be a separate reviewed executor behind the human approval token.
+
+## Phase 2C nightly maintenance review
+
+- Architecture review kept maintenance as a typed action behind `org-control`, not a browser or Hermes shell runner.
+- Security review required reports to reject raw logs, environment dumps, secret fields, and secret-shaped text before storage.
+- Ops review favored a hybrid model: GitHub Actions handles repo and dependency checks, while Windows Task Scheduler handles local runtime files that GitHub cannot see.
+- Control Room may show the latest report and run lightweight ledger review, but it must not run PowerShell or arbitrary repair commands.
+- Hermes `/org maintenance` returns bounded report text only. `/org maintenance review` calls the same lightweight org-control review path.
+- The GitHub workflow uses `actions/upload-artifact@v7` because the upstream action latest release is v7.0.1 as of April 10, 2026.
+- The workflow avoids `aquasecurity/trivy-action` and avoids floating Trivy Docker tags. Docker reported that Trivy `0.69.4` and `latest` tags were compromised in March 2026, so Phase 2C uses the pinned `aquasec/trivy:0.69.3` container without a Docker socket.
+
+Sources checked:
+
+- https://github.com/actions/upload-artifact
+- https://www.docker.com/blog/trivy-supply-chain-compromise-what-docker-hub-users-should-know/
+- https://www.trivy.dev/docs/v0.69/guide/target/container_image/

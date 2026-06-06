@@ -75,6 +75,8 @@ The Docker proxy exposes only these browser-facing API paths:
 - `POST /api/browser/read`
 - `POST /api/search`
 - `POST /api/daily/assist`
+- `GET /api/maintenance/reports/latest`
+- `POST /api/maintenance/review`
 - `POST /api/opportunities/scan`
 - `GET /api/audit/{request_id}`
 - `POST /api/org/request`
@@ -108,6 +110,8 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 - Execute an approved action when `org-control` has a safe executor for it.
 - Show current action work, recent items, policy reason, execution eligibility, and result details.
 - Load the audit trail for any request id.
+- Show the latest maintenance report, failed checks, stale approvals, and draft skill proposals.
+- Run a lightweight maintenance review through `org-control` without shell command access from the browser.
 - Show repair commands when status checks fail.
 - Animate only when something is happening: active work, loading, approval attention, execution, drawer open, or a stage change.
 - Use bundled frontend code only. No external fonts, CDNs, analytics, telemetry, or public asset URLs are used.
@@ -139,6 +143,14 @@ Tools -> Extract page -> enter public URL -> Add to queue
 ```
 
 `web_scrape` is auto-approved and auto-executes after policy validation. Results appear in `Outcomes` with markdown, model cleanup status, links, and metadata when present.
+
+The maintenance path is:
+
+```text
+Maintenance -> Review now
+```
+
+The expected result is a latest report card with check counts, failed actions, stale approvals, and recommended next actions. It does not run PowerShell from the browser.
 
 ## Self Repair Boundary
 

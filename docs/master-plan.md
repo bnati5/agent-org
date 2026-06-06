@@ -66,9 +66,11 @@ table. Every capability is an action type behind the ledger, never a free-form c
    a draft-only `daily_assist` action, `POST /v1/daily/assist`, a Control Room panel, and
    Hermes `/org assist`, without Gmail, Calendar, OAuth, or sending. See
    `docs/phase2b-daily-life-assistant.md`.
-4. NEXT Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
-   dependency and test audits and opens fix-PRs. It proposes, it never auto-merges.
-5. Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
+4. DONE Slice 2C: Nightly maintenance + self-improvement / skill-writer. Local Windows
+   maintenance inspects runtime actions and GitHub Actions runs repo audits. It stores bounded
+   `maintenance_report` actions, opens issues for findings, drafts skill proposals under
+   ignored runtime, and never auto-merges. See `docs/phase2c-nightly-maintenance.md`.
+5. NEXT Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
    sessions promoted to unattended only after several clean approved runs.
 6. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
    into ignored quarantine, run read-only scanners in a network-isolated hardened worker, gate
@@ -100,5 +102,6 @@ Slice 2A established the pattern every later department reuses:
 
 - `uv run --directory services/org-control --extra dev pytest`
 - `scripts/verify.ps1` when Docker is available
+- `scripts/run-maintenance.ps1 -Mode Local -NoDockerSmoke`
 - Control Room: `npm --prefix apps/control-room run build`, then browser QA at
   `http://127.0.0.1:3000`

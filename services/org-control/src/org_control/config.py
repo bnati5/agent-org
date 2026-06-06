@@ -26,6 +26,8 @@ class Settings:
     action_dir: Path = Path("runtime/actions")
     memory_dir: Path = Path("runtime/memory")
     daily_input_dir: Path = Path("runtime/daily-inputs")
+    maintenance_dir: Path = Path("runtime/maintenance")
+    skill_drafts_dir: Path = Path("runtime/skill-drafts")
     daily_content_max_chars: int = 20_000
     daily_context_max_chars: int = 8_000
     daily_result_max_chars: int = 4_000
@@ -82,6 +84,8 @@ def get_settings() -> Settings:
         action_dir=Path(os.getenv("ACTION_DIR", "runtime/actions")),
         memory_dir=Path(os.getenv("MEMORY_DIR", "runtime/memory")),
         daily_input_dir=Path(os.getenv("DAILY_INPUT_DIR", "runtime/daily-inputs")),
+        maintenance_dir=Path(os.getenv("MAINTENANCE_DIR", "runtime/maintenance")),
+        skill_drafts_dir=Path(os.getenv("SKILL_DRAFTS_DIR", "runtime/skill-drafts")),
         daily_content_max_chars=_int_env("DAILY_CONTENT_MAX_CHARS", 20_000),
         daily_context_max_chars=_int_env("DAILY_CONTEXT_MAX_CHARS", 8_000),
         daily_result_max_chars=_int_env("DAILY_RESULT_MAX_CHARS", 4_000),

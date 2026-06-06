@@ -5,6 +5,7 @@ description = "Phase 0 Connect control plane for a local-first agent organizatio
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "fastapi>=0.136,<0.137",
+  "starlette>=1.0.1,<1.1",
   "uvicorn[standard]>=0.47,<0.48",
   "pydantic>=2.13,<2.14",
   "langgraph>=1.2,<1.3",

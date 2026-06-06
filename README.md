@@ -17,6 +17,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Internal egress proxy that forces browser-worker web traffic through public-web target validation.
 - Opportunity Scout department: a parallel team (scout, scrape, triage, verify, report) that finds and ranks money and value opportunities and returns a summarized, sourced report through `POST /v1/opportunities/scan` and the Control Room.
 - Daily Assistant department: a draft-only team that summarizes pasted text and public URLs, extracts decisions, suggests next actions, and drafts replies through `POST /v1/daily/assist`, Control Room, and Hermes `/org assist`.
+- Nightly Maintenance layer: local and GitHub maintenance reports, action-ledger review, stale approval detection, draft skill proposals, Control Room maintenance panel, and Hermes `/org maintenance`.
 
 ## What does not run yet
 
@@ -221,6 +222,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-reboot-resi
 
 See [docs/phase0h-reboot-resilience.md](docs/phase0h-reboot-resilience.md).
 
+## Nightly Maintenance
+
+Run a local maintenance report:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-maintenance.ps1 -Mode Local -NoDockerSmoke
+```
+
+Install the nightly Windows scheduled task:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-maintenance-task.ps1
+```
+
+Open Control Room and use the Maintenance panel, or ask Telegram:
+
+```text
+/org maintenance
+/org maintenance review
+```
+
+See [docs/phase2c-nightly-maintenance.md](docs/phase2c-nightly-maintenance.md).
+
 Current Control Room workflow:
 
 1. Type a request in the chat box, or click a quick prompt.
@@ -245,7 +269,7 @@ Actions map to four tiers:
 - `step_up`: high-impact or irreversible actions require the human-approval token (form submit, account creation tied to identity or payment, messaging real people, code patches that land, purchases, deletes).
 - `blocked`: never permitted (illegal activity, credential theft, spam, CAPTCHA or ban evasion, malware, fraud, moving money without explicit approval, secret access, self permission escalation).
 
-The Opportunity Scout department and Daily Assistant department are now live, alongside local web search, task-aware model routing, rendered markdown scraping, and egress proxy hardening. The next capabilities on the roadmap are a nightly maintenance and self-improvement job, multi-step human-like browser workflows, and an open-source tool scout with a sandboxed security lab. The durable north star and ordered roadmap live in [docs/master-plan.md](docs/master-plan.md); the current slices are documented in [docs/phase2a-opportunity-department.md](docs/phase2a-opportunity-department.md), [docs/phase2a2-local-deep-researcher.md](docs/phase2a2-local-deep-researcher.md), and [docs/phase2b-daily-life-assistant.md](docs/phase2b-daily-life-assistant.md). See also [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
+The Opportunity Scout department, Daily Assistant department, and Nightly Maintenance layer are now live, alongside local web search, task-aware model routing, rendered markdown scraping, and egress proxy hardening. The next capabilities on the roadmap are multi-step human-like browser workflows and an open-source tool scout with a sandboxed security lab. The durable north star and ordered roadmap live in [docs/master-plan.md](docs/master-plan.md); the current slices are documented in [docs/phase2a-opportunity-department.md](docs/phase2a-opportunity-department.md), [docs/phase2a2-local-deep-researcher.md](docs/phase2a2-local-deep-researcher.md), [docs/phase2b-daily-life-assistant.md](docs/phase2b-daily-life-assistant.md), and [docs/phase2c-nightly-maintenance.md](docs/phase2c-nightly-maintenance.md). See also [docs/phase0e-autonomy-roadmap.md](docs/phase0e-autonomy-roadmap.md).
 
 Phase 0E now includes the first action ledger endpoints:
 

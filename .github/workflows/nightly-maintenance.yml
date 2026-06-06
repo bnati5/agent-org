@@ -1,0 +1,182 @@
+name: Nightly Maintenance
+
+on:
+  schedule:
+    - cron: "30 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintenance:
+    name: maintenance report
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            services/org-control/uv.lock
+            services/browser-worker/uv.lock
+            services/egress-proxy/uv.lock
+            services/deep-research-worker/uv.lock
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/control-room/package-lock.json
+
+      - name: Install shell dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+
+      - name: Prepare runtime env
+        run: cp .env.example .env
+
+      - name: Install Control Room dependencies
+        working-directory: apps/control-room
+        run: npm ci
+
+      - name: Run maintenance script
+        shell: pwsh
+        run: |
+          ./scripts/run-maintenance.ps1 -Mode Ci -NoDockerSmoke -NoPost
+
+      - name: Export Python requirement snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p runtime/maintenance/audits
+          for service in org-control browser-worker egress-proxy deep-research-worker; do
+            (
+              cd "services/$service"
+              uv export --format requirements.txt --all-extras --no-hashes --no-emit-project --no-emit-local --output-file "../../runtime/maintenance/audits/$service-requirements.txt"
+            )
+          done
+
+      - name: Run pip-audit
+        id: pip_audit
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p runtime/maintenance/audits
+          for requirements in runtime/maintenance/audits/*-requirements.txt; do
+            uvx pip-audit -r "$requirements" >> runtime/maintenance/audits/pip-audit.txt
+          done
+
+      - name: Run pinned Trivy filesystem scan
+        id: trivy
+        continue-on-error: true
+        run: |
+          mkdir -p runtime/maintenance/audits
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/runtime/maintenance/audits:/out" \
+            aquasec/trivy:0.69.3 \
+            fs --severity HIGH,CRITICAL --exit-code 1 --no-progress --format table --output /out/trivy.txt /src
+
+      - name: Summarize audit tool outcomes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $latest = Get-Content -Raw -Path runtime/maintenance/latest.json | ConvertFrom-Json
+          $findings = @($latest.findings)
+          if ("${{ steps.pip_audit.outcome }}" -ne "success") {
+            $findings += [pscustomobject]@{
+              severity = "medium"
+              title = "pip-audit reported dependency risk"
+              summary = "Review runtime/maintenance/audits/pip-audit.txt from the artifact."
+              recommended_action = "Patch vulnerable Python dependencies through a PR."
+            }
+          }
+          if ("${{ steps.trivy.outcome }}" -ne "success") {
+            $findings += [pscustomobject]@{
+              severity = "medium"
+              title = "Trivy reported filesystem risk"
+              summary = "Review runtime/maintenance/audits/trivy.txt from the artifact."
+              recommended_action = "Patch vulnerable images or dependencies through a PR."
+            }
+          }
+          $latest.findings = $findings
+          if ($findings.Count -gt 0 -and $latest.status -eq "passed") {
+            $latest.status = "degraded"
+          }
+          $latest | ConvertTo-Json -Depth 8 | Set-Content -Path runtime/maintenance/latest.json -Encoding UTF8
+          $checkLines = @($latest.checks | ForEach-Object { "- $($_.status): $($_.name), $($_.summary)" })
+          $findingLines = @($latest.findings | ForEach-Object { "- $($_.severity): $($_.title), $($_.summary)" })
+          $actionLines = @($latest.recommended_next_actions | ForEach-Object { "- $_" })
+          $markdown = @(
+            "# Agent Org Maintenance Report",
+            "",
+            "Report: $($latest.report_id)",
+            "Status: $($latest.status)",
+            "Created: $($latest.created_at)",
+            "",
+            "## Checks",
+            ($checkLines -join "`n"),
+            "",
+            "## Findings",
+            ($findingLines -join "`n"),
+            "",
+            "## Recommended Next Actions",
+            ($actionLines -join "`n")
+          ) -join "`n"
+          Set-Content -Path runtime/maintenance/latest.md -Value $markdown -Encoding UTF8
+
+      - name: Upload maintenance report artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: maintenance-report
+          path: runtime/maintenance
+          retention-days: 14
+
+      - name: Open issue for findings
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $latest = Get-Content -Raw -Path runtime/maintenance/latest.json | ConvertFrom-Json
+          if ($latest.status -eq "passed") {
+            Write-Host "No issue needed."
+            exit 0
+          }
+          $body = Get-Content -Raw -Path runtime/maintenance/latest.md
+          $body += "`n`nArtifact: maintenance-report from run $env:GITHUB_RUN_ID"
+          $bodyFile = Join-Path $env:RUNNER_TEMP "maintenance-issue.md"
+          Set-Content -Path $bodyFile -Value $body -Encoding UTF8
+          gh issue create `
+            --title "Nightly maintenance findings $env:GITHUB_RUN_NUMBER" `
+            --body-file $bodyFile `
+            --label "maintenance" | Out-Null
+
+      - name: Draft PR for deterministic safe fixes
+        if: hashFiles('runtime/maintenance/patch/**') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Patch directory exists, but no deterministic patch promoter is implemented in Phase 2C."
+          echo "Future maintenance slices may open draft PRs after tests pass."

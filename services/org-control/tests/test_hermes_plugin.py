@@ -172,6 +172,18 @@ def test_telegram_tool_guard_allows_agentorg_assist():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_maintenance():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_maintenance",
+        args={},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_tool_guard_does_not_block_non_telegram_context():
     plugin = load_plugin()
 
@@ -268,6 +280,27 @@ def test_register_includes_agentorg_assist_tool():
     assert assist["handler"] is plugin._handle_agentorg_assist
 
 
+def test_register_includes_agentorg_maintenance_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    maintenance = next(tool for tool in tools if tool["name"] == "agentorg_maintenance")
+    assert maintenance["schema"]["parameters"]["properties"]["run_review"]["type"] == "boolean"
+    assert maintenance["handler"] is plugin._handle_agentorg_maintenance
+
+
 def test_org_assist_command_posts_to_daily_assist(monkeypatch):
     plugin = load_plugin()
     captured = {}
@@ -301,6 +334,68 @@ def test_org_assist_command_posts_to_daily_assist(monkeypatch):
     assert captured["payload"]["department"] == "daily_life"
     assert "daily-req" in output
     assert "Thanks for the update." in output
+
+
+def test_org_maintenance_command_returns_latest_report(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        return FakeResponse(
+            {
+                "report": {
+                    "report_id": "maint-1",
+                    "request_id": "req-maint",
+                    "action_id": "action-maint",
+                    "status": "degraded",
+                    "summary": "Maintenance found one issue.",
+                    "checks": [{"name": "pytest", "status": "passed", "summary": "tests passed"}],
+                    "findings": [{"severity": "medium", "title": "Failed action", "summary": "one failed action"}],
+                    "recommended_next_actions": ["Review failed action."],
+                    "skill_proposals": [],
+                }
+            }
+        )
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    output = plugin._handle_org_command("maintenance")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/maintenance/reports/latest"
+    assert "maintenance: degraded" in output
+    assert "Review failed action." in output
+
+
+def test_agentorg_maintenance_tool_returns_bounded_redacted_json(monkeypatch):
+    plugin = load_plugin()
+
+    monkeypatch.setattr(
+        plugin.urllib.request,
+        "urlopen",
+        lambda request, timeout: FakeResponse(
+            {
+                "report": {
+                    "report_id": "maint-1",
+                    "request_id": "req-maint",
+                    "action_id": "action-maint",
+                    "status": "passed",
+                    "summary": "token=" + ("x" * 64),
+                    "checks": [],
+                    "findings": [],
+                    "recommended_next_actions": [],
+                    "skill_proposals": [],
+                }
+            }
+        ),
+    )
+
+    result = json.loads(plugin._handle_agentorg_maintenance({}))
+    dumped = json.dumps(result)
+
+    assert result["success"] is True
+    assert "[redacted]" in dumped
+    assert "x" * 64 not in dumped
 
 
 # Phase 0F: action approval command tests
