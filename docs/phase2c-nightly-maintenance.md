@@ -70,6 +70,8 @@ Default time:
 
 The nightly workflow runs at 08:30 UTC and by manual dispatch. It runs repo-portable checks, uploads `runtime/maintenance` as an artifact, and opens a GitHub issue if findings exist.
 
+GitHub only exposes `workflow_dispatch` for workflow files already present on the default branch. For the PR that introduces this workflow, run the local maintenance and PR CI checks before merge, then dispatch `Nightly Maintenance` once after the workflow lands on `main`.
+
 The workflow uses:
 
 - Existing Python and frontend checks through `scripts/run-maintenance.ps1`.
@@ -139,5 +141,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-control-room
 Manual GitHub check:
 
 ```text
-Run Nightly Maintenance with workflow_dispatch before merge.
+For later edits to this workflow, run Nightly Maintenance with workflow_dispatch before merge.
+For the PR that first adds the workflow, dispatch it immediately after merge because GitHub cannot see it before it exists on main.
 ```
