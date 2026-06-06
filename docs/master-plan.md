@@ -62,9 +62,11 @@ table. Every capability is an action type behind the ledger, never a free-form c
    `POST /v1/opportunities/scan`, uses internal SearXNG, sets `FETCH_FULL_PAGE=false`, receives
    no secrets, publishes no host ports, and maps cited reports into the existing
    `OpportunityCandidate` schema. See `docs/phase2a2-local-deep-researcher.md`.
-3. NEXT Slice 2B: Daily-life assistant department (research, summarize, draft replies). Reuse
-   the discovery spine: specialized workers behind a new department route and action type.
-4. Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
+3. DONE Slice 2B: Daily-life assistant department for pasted text and public URLs. It adds
+   a draft-only `daily_assist` action, `POST /v1/daily/assist`, a Control Room panel, and
+   Hermes `/org assist`, without Gmail, Calendar, OAuth, or sending. See
+   `docs/phase2b-daily-life-assistant.md`.
+4. NEXT Slice 2C: Nightly maintenance + self-improvement / skill-writer. A scheduled job that runs
    dependency and test audits and opens fix-PRs. It proposes, it never auto-merges.
 5. Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
    sessions promoted to unattended only after several clean approved runs.

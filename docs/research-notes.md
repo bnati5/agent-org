@@ -217,3 +217,13 @@ Blocking packages from the upstream locked set:
 - `org-control` keeps `DISCOVERY_ENGINE=builtin` as the default offline-safe engine.
 - `DISCOVERY_ENGINE=local_deep_researcher` calls the worker and falls back to the built-in DiscoveryRunner as `engine_used=builtin_fallback` if the worker is unavailable.
 - Control Room displays `engine_used` without changing the scan workflow.
+
+## Phase 2B daily-life assistant review
+
+- The right first slice is pasted text and public URLs, not Gmail, Calendar, OAuth, or sending.
+- Raw pasted content must not use the generic `/v1/org/request` path because that path records bounded recent history.
+- `daily_assist` is a typed, draft-only action. It can auto-approve because it produces summaries, drafts, questions, and next actions only.
+- Pasted text is written to ignored `runtime/daily-inputs/`, read once by the executor, and deleted after success or failure.
+- Action payloads and audit logs store metadata and bounded outputs only, not the raw paste.
+- Public URL context uses the existing browser-worker extraction path and existing public URL validation.
+- Draft replies remain copyable text. A future send action must be a separate reviewed executor behind the human approval token.

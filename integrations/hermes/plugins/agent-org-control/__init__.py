@@ -20,9 +20,15 @@ SAFE_EXTRACT_MARKDOWN_LIMIT = 3600
 SAFE_EXTRACT_LINK_LIMIT = 5
 SAFE_SEARCH_QUERY_LIMIT = 300
 SAFE_SEARCH_SNIPPET_LIMIT = 500
+SAFE_DAILY_TEXT_LIMIT = 1800
+SAFE_DAILY_LIST_LIMIT = 5
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
-    re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]+"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}\b"),
+    re.compile(r"(?i)(api[_-]?key|token|secret|password|credential|client[_-]?secret)\s*[:=]\s*['\"]?[^'\"\s]+"),
+    re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mongodb|redis)://[^@\s]+@[^'\"]+"),
 ]
 
 
@@ -454,6 +460,108 @@ def _handle_org_search(args: str) -> str:
         return f"search failed: {_safe_error(error)}"
 
 
+def _extract_public_urls(text: str) -> list[str]:
+    urls = re.findall(r"https?://[^\s<>'\"]+", text)
+    clean_urls = []
+    for url in urls:
+        clean_url = url.rstrip(".,);]")
+        if clean_url not in clean_urls:
+            clean_urls.append(clean_url)
+        if len(clean_urls) >= 3:
+            break
+    return clean_urls
+
+
+def _safe_daily_response(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "request_id": _bounded_safe_text(data.get("request_id", ""), 64, single_line=True),
+        "action_id": _bounded_safe_text(data.get("action_id", ""), 64, single_line=True),
+        "task": _bounded_safe_text(data.get("task", ""), 300, single_line=True),
+        "summary": _bounded_safe_text(data.get("summary", ""), SAFE_DAILY_TEXT_LIMIT),
+        "draft_reply": _bounded_safe_text(data.get("draft_reply", ""), SAFE_DAILY_TEXT_LIMIT),
+        "key_points": [
+            _bounded_safe_text(item, 280)
+            for item in (data.get("key_points") if isinstance(data.get("key_points"), list) else [])[:SAFE_DAILY_LIST_LIMIT]
+        ],
+        "open_questions": [
+            _bounded_safe_text(item, 280)
+            for item in (data.get("open_questions") if isinstance(data.get("open_questions"), list) else [])[:SAFE_DAILY_LIST_LIMIT]
+        ],
+        "next_actions": [
+            _bounded_safe_text(item, 280)
+            for item in (data.get("next_actions") if isinstance(data.get("next_actions"), list) else [])[:SAFE_DAILY_LIST_LIMIT]
+        ],
+        "sources": [
+            _bounded_safe_text(item, SAFE_BROWSE_URL_LIMIT, single_line=True)
+            for item in (data.get("sources") if isinstance(data.get("sources"), list) else [])[:3]
+        ],
+        "model_used": _bounded_safe_text(data.get("model_used", ""), 120, single_line=True),
+        "truncated": bool(data.get("truncated", False)),
+    }
+
+
+def _daily_assist_via_org_control(task: str, content: str = "", urls: list[str] | None = None, tone: str = "clear") -> dict[str, Any]:
+    clean_task = task.strip()
+    clean_content = content.strip()
+    if not clean_task:
+        raise ValueError("usage: /org assist <task and optional pasted content>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/daily/assist",
+        payload={
+            "task": clean_task,
+            "content": clean_content or None,
+            "urls": urls or [],
+            "tone": tone or "clear",
+            "department": "daily_life",
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+    )
+    return _safe_daily_response(data)
+
+
+def _format_daily_response(data: dict[str, Any]) -> str:
+    lines = [
+        f"request_id: {data.get('request_id', '')}",
+        f"daily assistant: {data.get('task', '')}",
+        "",
+        "summary:",
+        str(data.get("summary", "")).strip(),
+    ]
+    draft = str(data.get("draft_reply", "")).strip()
+    if draft:
+        lines.extend(["", "draft reply:", draft])
+    next_actions = data.get("next_actions") if isinstance(data.get("next_actions"), list) else []
+    if next_actions:
+        lines.append("")
+        lines.append("next actions:")
+        for item in next_actions:
+            lines.append(f"- {item}")
+    sources = data.get("sources") if isinstance(data.get("sources"), list) else []
+    if sources:
+        lines.append("")
+        lines.append("sources:")
+        for source in sources:
+            lines.append(f"- {source}")
+    if data.get("truncated"):
+        lines.extend(["", "output was truncated"])
+    return "\n".join(lines).strip()
+
+
+def _handle_org_assist(args: str) -> str:
+    try:
+        clean = args.strip()
+        if "\n\n" in clean:
+            task, content = clean.split("\n\n", 1)
+        elif len(clean) > 500:
+            task, content = "Daily assistant request from Telegram", clean
+        else:
+            task, content = clean, ""
+        return _format_daily_response(_daily_assist_via_org_control(task, content, _extract_public_urls(clean), "clear"))
+    except Exception as error:
+        return f"assist failed: {_safe_error(error)}"
+
+
 def _handle_org_remember(args: str) -> str:
     content = args.strip()
     if not content:
@@ -504,6 +612,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_extract(stripped[len("extract"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
+        if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
+            return _handle_org_assist(stripped[len("assist"):].strip())
         if stripped.lower().startswith("remember "):
             return _handle_org_remember(stripped[len("remember "):].strip())
         if stripped.lower() == "memories":
@@ -683,6 +793,27 @@ def _handle_agentorg_extract(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_assist(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        raw_urls = params.get("urls")
+        urls = [str(item) for item in raw_urls if str(item).strip()][:3] if isinstance(raw_urls, list) else []
+        return json.dumps(
+            {
+                "success": True,
+                "response": _daily_assist_via_org_control(
+                    task=str(params.get("task", "")),
+                    content=str(params.get("content", "") or ""),
+                    urls=urls,
+                    tone=str(params.get("tone", "clear") or "clear"),
+                ),
+            },
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _is_telegram_context(values: dict[str, Any]) -> bool:
     for key in ("platform", "surface", "session_key", "toolset", "toolsets"):
         value = values.get(key)
@@ -695,11 +826,11 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
     del args, task_id
     if not _is_telegram_context(kwargs):
         return None
-    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search", "agentorg_extract"}:
+    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search", "agentorg_extract", "agentorg_assist"}:
         return None
     return {
         "action": "block",
-        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, agentorg_search, and agentorg_extract through org-control.",
+        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, agentorg_search, agentorg_extract, and agentorg_assist through org-control.",
     }
 
 
@@ -796,11 +927,45 @@ def register(ctx):
         handler=_handle_agentorg_extract,
         description="Extract public web page markdown through org-control.",
     )
+    assist_schema = {
+        "name": "agentorg_assist",
+        "description": "Summarize pasted text or public URLs and draft a reply through org-control.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": "What the daily assistant should do.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Optional pasted text to process transiently.",
+                },
+                "urls": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional public URLs, up to 3.",
+                },
+                "tone": {
+                    "type": "string",
+                    "description": "Optional draft tone.",
+                },
+            },
+            "required": ["task"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_assist",
+        toolset="agent-org-control",
+        schema=assist_schema,
+        handler=_handle_agentorg_assist,
+        description="Run draft-only daily assistant work through org-control.",
+    )
     ctx.register_command(
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, propose <type> <target> <desc>, "
+            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, assist <task>, propose <type> <target> <desc>, "
             "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )

@@ -245,6 +245,46 @@ class SearchResponse(BaseModel):
     filtered_count: int = 0
 
 
+class DailyAssistRequest(BaseModel):
+    task: str = Field(min_length=1, max_length=1_000)
+    content: str | None = Field(default=None, max_length=20_000)
+    urls: list[str] = Field(default_factory=list, max_length=3)
+    tone: str = Field(default="clear", min_length=1, max_length=80)
+    department: str = Field(default="daily_life", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def normalize_inputs(self):
+        self.task = self.task.strip()
+        self.tone = " ".join(self.tone.strip().split()) or "clear"
+        self.urls = [url.strip() for url in self.urls if url and url.strip()]
+        if self.content is not None:
+            self.content = self.content.strip()
+        if not self.task:
+            raise ValueError("daily assistant task is required")
+        return self
+
+
+class DailyAssistStage(BaseModel):
+    worker: str
+    model_used: str
+
+
+class DailyAssistResponse(BaseModel):
+    request_id: str
+    action_id: str
+    task: str
+    summary: str
+    draft_reply: str = ""
+    key_points: list[str] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+    next_actions: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    stages: list[DailyAssistStage] = Field(default_factory=list)
+    model_used: str = "none"
+    truncated: bool = False
+
+
 class OpportunityScanRequest(BaseModel):
     topic: str = Field(min_length=1, max_length=512)
     max_leads: int = Field(default=3, ge=1, le=8)

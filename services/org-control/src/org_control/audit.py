@@ -12,7 +12,11 @@ from org_control.models import AuditRecord
 SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
-    re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]+"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}\b"),
+    re.compile(r"(?i)(api[_-]?key|token|secret|password|credential|client[_-]?secret)\s*[:=]\s*['\"]?[^'\"\s]+"),
+    re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mongodb|redis)://[^@\s]+@[^'\"]+"),
 ]
 
 
@@ -21,6 +25,10 @@ def redact_text(message: str) -> str:
     for pattern in SECRET_PATTERNS:
         clean = pattern.sub("[redacted]", clean)
     return clean
+
+
+def contains_secret_like_text(message: str) -> bool:
+    return any(pattern.search(message) for pattern in SECRET_PATTERNS)
 
 
 def summarize_message(message: str, limit: int = 160) -> str:

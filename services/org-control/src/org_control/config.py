@@ -25,6 +25,11 @@ class Settings:
     audit_retention_days: int = 30
     action_dir: Path = Path("runtime/actions")
     memory_dir: Path = Path("runtime/memory")
+    daily_input_dir: Path = Path("runtime/daily-inputs")
+    daily_content_max_chars: int = 20_000
+    daily_context_max_chars: int = 8_000
+    daily_result_max_chars: int = 4_000
+    daily_max_urls: int = 3
     memory_char_limit: int = 2200
     user_memory_char_limit: int = 1375
     memory_history_turn_limit: int = 4
@@ -76,6 +81,11 @@ def get_settings() -> Settings:
         audit_retention_days=_int_env("AUDIT_RETENTION_DAYS", 30),
         action_dir=Path(os.getenv("ACTION_DIR", "runtime/actions")),
         memory_dir=Path(os.getenv("MEMORY_DIR", "runtime/memory")),
+        daily_input_dir=Path(os.getenv("DAILY_INPUT_DIR", "runtime/daily-inputs")),
+        daily_content_max_chars=_int_env("DAILY_CONTENT_MAX_CHARS", 20_000),
+        daily_context_max_chars=_int_env("DAILY_CONTEXT_MAX_CHARS", 8_000),
+        daily_result_max_chars=_int_env("DAILY_RESULT_MAX_CHARS", 4_000),
+        daily_max_urls=max(0, min(_int_env("DAILY_MAX_URLS", 3), 3)),
         memory_char_limit=_int_env("MEMORY_CHAR_LIMIT", 2200),
         user_memory_char_limit=_int_env("USER_MEMORY_CHAR_LIMIT", 1375),
         memory_history_turn_limit=_int_env("MEMORY_HISTORY_TURN_LIMIT", 4),

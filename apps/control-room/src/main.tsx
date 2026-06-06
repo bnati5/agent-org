@@ -51,7 +51,15 @@ type PolicyDecision = {
 
 type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked" | "failed";
 type ActionRisk = "low" | "medium" | "high";
-type ActionType = "browser_read" | "browser_write" | "web_search" | "web_scrape" | "account_create" | "message_send";
+type ActionType =
+  | "browser_read"
+  | "browser_write"
+  | "web_search"
+  | "web_scrape"
+  | "opportunity_scan"
+  | "daily_assist"
+  | "account_create"
+  | "message_send";
 
 type ActionRecord = {
   action_id: string;
@@ -144,6 +152,21 @@ type OpportunityScanResult = {
   stages: OpportunityStage[];
   model_used: string;
   engine_used: string;
+  truncated: boolean;
+};
+
+type DailyAssistResult = {
+  request_id: string;
+  action_id: string;
+  task: string;
+  summary: string;
+  draft_reply: string;
+  key_points: string[];
+  open_questions: string[];
+  next_actions: string[];
+  sources: string[];
+  stages: OpportunityStage[];
+  model_used: string;
   truncated: boolean;
 };
 
@@ -403,6 +426,10 @@ function summarizeText(value: string, maxLength = 190) {
   return `${clean.slice(0, maxLength - 3)}...`;
 }
 
+function looksLikeDailyAssistRequest(value: string) {
+  return /\b(summarize|summary|draft|reply|respond|key points|todo|to-do|next actions)\b/i.test(value);
+}
+
 function formatActionResult(result: Record<string, unknown> | null) {
   if (!result) {
     return "";
@@ -432,6 +459,25 @@ function formatActionResult(result: Record<string, unknown> | null) {
     .filter(Boolean)
     .join("\n");
   const query = typeof result.query === "string" ? `search: ${result.query}` : "";
+  const summary = typeof result.summary === "string" ? result.summary : "";
+  const draftReply = typeof result.draft_reply === "string" ? result.draft_reply : "";
+  const keyPoints = Array.isArray(result.key_points) ? result.key_points.filter((item) => typeof item === "string") : [];
+  const openQuestions = Array.isArray(result.open_questions) ? result.open_questions.filter((item) => typeof item === "string") : [];
+  const nextActions = Array.isArray(result.next_actions) ? result.next_actions.filter((item) => typeof item === "string") : [];
+  const sources = Array.isArray(result.sources) ? result.sources.filter((item) => typeof item === "string") : [];
+  if (summary || draftReply || keyPoints.length || nextActions.length) {
+    return [
+      summary ? `summary:\n${summary}` : "",
+      draftReply ? `draft:\n${draftReply}` : "",
+      keyPoints.length ? `key points:\n${keyPoints.map((item) => `- ${item}`).join("\n")}` : "",
+      openQuestions.length ? `open questions:\n${openQuestions.map((item) => `- ${item}`).join("\n")}` : "",
+      nextActions.length ? `next actions:\n${nextActions.map((item) => `- ${item}`).join("\n")}` : "",
+      sources.length ? `sources:\n${sources.map((item) => `- ${item}`).join("\n")}` : "",
+      error,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   const rawResults = Array.isArray(result.results) ? result.results : [];
   const searchResults = rawResults
     .slice(0, 5)
@@ -484,6 +530,7 @@ function actionVerb(actionType: string) {
     web_search: "Search",
     web_scrape: "Extract",
     opportunity_scan: "Scan opportunities",
+    daily_assist: "Daily assist",
     account_create: "Create account",
     message_send: "Send message",
   };
@@ -1833,6 +1880,181 @@ function OutcomesPanel({
   );
 }
 
+function DailyAssistantPanel({
+  results,
+  busy,
+  onAssist,
+  onAsk,
+}: {
+  results: DailyAssistResult[];
+  busy: boolean;
+  onAssist: (task: string, content: string, urls: string[], tone: string) => void;
+  onAsk: (message: string) => void;
+}) {
+  const [task, setTask] = useState("");
+  const [content, setContent] = useState("");
+  const [urlText, setUrlText] = useState("");
+  const [tone, setTone] = useState("clear");
+  const [selectedId, setSelectedId] = useState("");
+  const [question, setQuestion] = useState("");
+  const selected = results.find((result) => result.action_id === selectedId) || results[0] || null;
+
+  function run() {
+    const cleanTask = task.trim();
+    if (!cleanTask || busy) {
+      return;
+    }
+    const urls = urlText
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    onAssist(cleanTask, content.trim(), urls, tone);
+    setTask("");
+    setContent("");
+    setUrlText("");
+  }
+
+  function askAboutResult() {
+    if (!selected || !question.trim()) {
+      return;
+    }
+    onAsk(
+      `About the daily assistant result for "${selected.task}". Summary: ${summarizeText(selected.summary, 600)}. My question: ${question.trim()}`,
+    );
+    setQuestion("");
+  }
+
+  return (
+    <MotionPanel className="simple-daily-panel" delay={0.08}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Daily assistant</span>
+          <h2>Summarize and draft replies</h2>
+        </div>
+        <MessageSquareText size={19} />
+      </div>
+
+      <div className="daily-form">
+        <input
+          value={task}
+          onChange={(event) => setTask(event.target.value)}
+          placeholder="What do you want from this? e.g. summarize and draft a reply"
+          aria-label="Daily assistant task"
+        />
+        <textarea
+          value={content}
+          onChange={(event) => setContent(event.target.value)}
+          placeholder="Paste text here. The raw paste is processed transiently and not stored."
+          rows={5}
+          aria-label="Pasted content"
+        />
+        <div className="daily-controls">
+          <input
+            value={urlText}
+            onChange={(event) => setUrlText(event.target.value)}
+            placeholder="Optional public URLs, up to 3"
+            aria-label="Optional public URLs"
+          />
+          <select value={tone} onChange={(event) => setTone(event.target.value)} aria-label="Draft tone">
+            <option value="clear">Clear</option>
+            <option value="friendly">Friendly</option>
+            <option value="professional">Professional</option>
+            <option value="concise">Concise</option>
+          </select>
+          <button className="button primary" type="button" onClick={run} disabled={busy || !task.trim()}>
+            <FileText size={16} />
+            {busy ? "Drafting" : "Handle"}
+          </button>
+        </div>
+      </div>
+
+      {busy && (
+        <div className="daily-working" aria-live="polite">
+          <Radio size={15} />
+          <span>Context, reply, decision, and manager workers are preparing the result.</span>
+        </div>
+      )}
+
+      {results.length > 0 && (
+        <div className="daily-results">
+          <div className="daily-result-list">
+            {results.map((result) => (
+              <button
+                className={`daily-result-row ${selected?.action_id === result.action_id ? "selected" : ""}`}
+                type="button"
+                key={result.action_id}
+                onClick={() => setSelectedId(result.action_id)}
+              >
+                <strong>{summarizeText(result.task, 70)}</strong>
+                <span>{shortId(result.request_id)}</span>
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <div className="daily-result-detail">
+              <span className="opportunity-engine">model: {selected.model_used}</span>
+              <h3>Summary</h3>
+              <p>{selected.summary}</p>
+              {selected.draft_reply && (
+                <>
+                  <h3>Draft reply</h3>
+                  <pre>{selected.draft_reply}</pre>
+                </>
+              )}
+              {selected.key_points.length > 0 && (
+                <>
+                  <h3>Key points</h3>
+                  <ul>
+                    {selected.key_points.map((item, index) => (
+                      <li key={`${selected.action_id}-point-${index}`}>{item}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {selected.next_actions.length > 0 && (
+                <>
+                  <h3>Next actions</h3>
+                  <ul>
+                    {selected.next_actions.map((item, index) => (
+                      <li key={`${selected.action_id}-next-${index}`}>{item}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {selected.sources.length > 0 && (
+                <>
+                  <h3>Sources</h3>
+                  <ul>
+                    {selected.sources.map((source) => (
+                      <li key={source}>
+                        <a href={source} target="_blank" rel="noreferrer">
+                          {source}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <div className="outcome-question">
+                <input
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  placeholder="Ask about this result"
+                  aria-label="Ask about daily assistant result"
+                />
+                <button className="button" type="button" onClick={askAboutResult} disabled={!question.trim()}>
+                  Ask
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
 function OpportunityPanel({
   scans,
   busy,
@@ -2139,6 +2361,8 @@ function App() {
   const [busyCreate, setBusyCreate] = useState(false);
   const [opportunityScans, setOpportunityScans] = useState<OpportunityScanResult[]>([]);
   const [busyScan, setBusyScan] = useState(false);
+  const [dailyAssistResults, setDailyAssistResults] = useState<DailyAssistResult[]>([]);
+  const [busyDaily, setBusyDaily] = useState(false);
 
   const actionCounts = useMemo(() => countActions(actions), [actions]);
   const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
@@ -2147,7 +2371,7 @@ function App() {
   const hasSystemError = system.health === "error" || system.models === "error";
   const systemReady = system.health === "ok" && system.models === "ok";
   const hasPendingApproval = actionCounts.proposed > 0;
-  const motionActive = busyRequest || busyStatus || busyCreate || busyScan || Boolean(busyActionId) || activeWorkCount > 0;
+  const motionActive = busyRequest || busyStatus || busyCreate || busyScan || busyDaily || Boolean(busyActionId) || activeWorkCount > 0;
   const attentionActive = hasPendingApproval || hasSystemError;
 
   function handleApiError(error: unknown) {
@@ -2227,9 +2451,19 @@ function App() {
     await Promise.all([refreshSystem(), refreshActions()]);
   }
 
-  async function submitOrgRequest(message: string) {
-    setBusyRequest(true);
+  async function submitOrgRequest(message: string, routeDaily = true) {
     const userMessage = message.trim();
+    if (!userMessage) {
+      return;
+    }
+    if (routeDaily && looksLikeDailyAssistRequest(userMessage)) {
+      const task = userMessage.length > 500 ? "Daily assistant request from Control Room chat" : userMessage;
+      const content = userMessage.length > 500 ? userMessage : "";
+      await runDailyAssist(task, content, [], "clear", true);
+      return;
+    }
+
+    setBusyRequest(true);
     const localId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
 
@@ -2320,6 +2554,57 @@ function App() {
       handleApiError(error);
     } finally {
       setBusyScan(false);
+    }
+  }
+
+  async function runDailyAssist(task: string, content: string, urls: string[], tone: string, fromChat = false) {
+    setBusyDaily(true);
+    const cleanTask = task.trim();
+    if (fromChat) {
+      setChatMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: content || cleanTask,
+        },
+      ]);
+    }
+    try {
+      const result = await apiFetch<DailyAssistResult>("/daily/assist", {
+        method: "POST",
+        body: JSON.stringify({
+          task: cleanTask,
+          content: content.trim() || null,
+          urls,
+          tone,
+          department: "daily_life",
+          source: fromChat ? "control_room_chat" : "control_room",
+        }),
+      });
+      setDailyAssistResults((current) => [result, ...current].slice(0, 8));
+      if (fromChat) {
+        setChatMessages((current) => [
+          ...current,
+          {
+            id: result.request_id,
+            role: "assistant",
+            content: formatActionResult(result as unknown as Record<string, unknown>),
+            request_id: result.request_id,
+            workers: result.stages.map((stage) => ({
+              agent: stage.worker,
+              content: "daily assistant stage complete",
+              model_used: stage.model_used,
+            })),
+          },
+        ]);
+      }
+      setNotice(`Daily assistant finished ${shortId(result.request_id)}.`);
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
+    } finally {
+      setBusyDaily(false);
     }
   }
 
@@ -2488,7 +2773,13 @@ function App() {
 
       <section className="simple-control-grid">
         <div className="simple-primary">
-          <SimpleChatPanel messages={chatMessages} busy={busyRequest} onSubmit={(message) => void submitOrgRequest(message)} />
+          <SimpleChatPanel messages={chatMessages} busy={busyRequest || busyDaily} onSubmit={(message) => void submitOrgRequest(message)} />
+          <DailyAssistantPanel
+            results={dailyAssistResults}
+            busy={busyDaily}
+            onAssist={(task, content, urls, tone) => void runDailyAssist(task, content, urls, tone)}
+            onAsk={(message) => void submitOrgRequest(message, false)}
+          />
           <NowPanel
             workItems={workItems}
             actions={actions}
@@ -2497,14 +2788,14 @@ function App() {
             onSelectAction={selectAction}
             onApprove={approveAction}
             onReject={rejectAction}
-            onSteer={(message) => void submitOrgRequest(message)}
+            onSteer={(message) => void submitOrgRequest(message, false)}
             busyActionId={busyActionId}
           />
           <OpportunityPanel
             scans={opportunityScans}
             busy={busyScan}
             onScan={(topic) => void runOpportunityScan(topic)}
-            onAsk={(message) => void submitOrgRequest(message)}
+            onAsk={(message) => void submitOrgRequest(message, false)}
           />
         </div>
         <OutcomesPanel
@@ -2519,7 +2810,7 @@ function App() {
               selectAction(outcome.action);
             }
           }}
-          onAsk={(message) => void submitOrgRequest(message)}
+          onAsk={(message) => void submitOrgRequest(message, false)}
         />
       </section>
       <ToolsDrawer
@@ -2543,7 +2834,7 @@ function App() {
         onReject={rejectAction}
         onExecute={executeAction}
         onProposeAction={proposeAction}
-        onAsk={(message) => void submitOrgRequest(message)}
+        onAsk={(message) => void submitOrgRequest(message, false)}
         onLoadAudit={() => void loadAudit()}
       />
     </main>

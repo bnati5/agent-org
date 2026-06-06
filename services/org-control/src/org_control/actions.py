@@ -11,6 +11,7 @@ from org_control.audit import AuditLogger, redact_text, redact_value, summarize_
 from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
 from org_control.deep_research import DeepResearchExecutionError, DeepResearchExecutor
+from org_control.graph.daily import DailyAssistantError, DailyAssistantRunner
 from org_control.graph.discovery import DiscoveryError, DiscoveryRunner
 from org_control.llm import LLMClient
 from org_control.models import (
@@ -38,6 +39,7 @@ ACTION_RISK = {
     "web_search": "low",
     "web_scrape": "low",
     "opportunity_scan": "low",
+    "daily_assist": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -420,6 +422,56 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "daily_assist":
+            if request.dry_run:
+                output = {
+                    "dry_run": True,
+                    "task": action.target,
+                    "executor": "daily_assistant",
+                    "urls": action.payload.get("urls", []),
+                    "has_content": bool(action.payload.get("has_content", False)),
+                }
+            else:
+                content_path = str(action.payload.get("content_path") or "")
+                clean_payload = self._without_transient_daily_payload(action.payload)
+                try:
+                    content = self._read_daily_content(content_path) if content_path else None
+                    runner = DailyAssistantRunner(
+                        settings=self.settings,
+                        llm=self.llm or LLMClient(self.settings),
+                        browser=self.browser,
+                        audit=self.audit,
+                    )
+                    output = runner.run(
+                        task=action.target,
+                        content=content,
+                        urls=[str(url) for url in action.payload.get("urls", []) if str(url).strip()],
+                        tone=str(action.payload.get("tone") or "clear"),
+                        request_id=action.request_id,
+                        department=action.department,
+                    )
+                    action = action.model_copy(update={"payload": clean_payload})
+                except (DailyAssistantError, OSError) as error:
+                    self._delete_daily_content(content_path)
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "payload": clean_payload,
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+                finally:
+                    self._delete_daily_content(content_path)
         else:
             output = {"error": "action executor is not implemented"}
         if request.dry_run:
@@ -439,6 +491,40 @@ class ActionLedger:
         action = self._write(action)
         self._audit(action=action, event_type="action_executed", allowed=True, reason=decision.reason, actor=request.actor)
         return ActionExecuteResponse(action=action, output=output)
+
+    def _read_daily_content(self, content_path: str) -> str | None:
+        path = self._daily_content_path(content_path)
+        if path is None:
+            raise OSError("daily assistant content path is invalid")
+        if not path.exists():
+            raise OSError("daily assistant transient content is missing")
+        text = path.read_text(encoding="utf-8")
+        if len(text) > self.settings.daily_content_max_chars:
+            raise OSError("daily assistant pasted content is too large")
+        return text
+
+    def _delete_daily_content(self, content_path: str) -> None:
+        path = self._daily_content_path(content_path)
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+    def _daily_content_path(self, content_path: str) -> Path | None:
+        if not content_path:
+            return None
+        try:
+            root = self.settings.daily_input_dir.resolve()
+            path = Path(content_path).resolve()
+        except OSError:
+            return None
+        if root != path and root not in path.parents:
+            return None
+        return path
+
+    def _without_transient_daily_payload(self, payload: dict) -> dict:
+        clean_payload = dict(payload)
+        clean_payload.pop("content_path", None)
+        clean_payload.pop("content_sample", None)
+        return clean_payload
 
     def _run_builtin_discovery(self, *, action: ActionRecord, max_leads: int) -> dict:
         runner = DiscoveryRunner(
