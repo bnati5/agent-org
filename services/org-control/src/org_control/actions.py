@@ -14,6 +14,7 @@ from org_control.deep_research import DeepResearchExecutionError, DeepResearchEx
 from org_control.graph.daily import DailyAssistantError, DailyAssistantRunner
 from org_control.graph.discovery import DiscoveryError, DiscoveryRunner
 from org_control.llm import LLMClient
+from org_control.maintenance import sanitize_maintenance_report
 from org_control.models import (
     ActionDecisionRequest,
     ActionExecuteRequest,
@@ -40,6 +41,7 @@ ACTION_RISK = {
     "web_scrape": "low",
     "opportunity_scan": "low",
     "daily_assist": "low",
+    "maintenance_report": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -472,6 +474,33 @@ class ActionLedger:
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
                 finally:
                     self._delete_daily_content(content_path)
+        elif action.action_type == "maintenance_report":
+            if request.dry_run:
+                output = {
+                    "dry_run": True,
+                    "report_id": action.payload.get("report", {}).get("report_id", action.action_id),
+                    "executor": "maintenance_ledger",
+                }
+            else:
+                try:
+                    output = sanitize_maintenance_report(action.payload.get("report", {}))
+                except ValueError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
         else:
             output = {"error": "action executor is not implemented"}
         if request.dry_run:

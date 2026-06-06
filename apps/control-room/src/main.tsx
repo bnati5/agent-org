@@ -58,6 +58,7 @@ type ActionType =
   | "web_scrape"
   | "opportunity_scan"
   | "daily_assist"
+  | "maintenance_report"
   | "account_create"
   | "message_send";
 
@@ -167,6 +168,50 @@ type DailyAssistResult = {
   sources: string[];
   stages: OpportunityStage[];
   model_used: string;
+  truncated: boolean;
+};
+
+type MaintenanceCheckStatus = "passed" | "failed" | "warning" | "skipped" | "unknown";
+type MaintenanceStatus = "passed" | "failed" | "degraded" | "unknown";
+
+type MaintenanceCheck = {
+  name: string;
+  status: MaintenanceCheckStatus;
+  summary: string;
+  duration_ms: number | null;
+};
+
+type MaintenanceFinding = {
+  severity: "info" | "low" | "medium" | "high";
+  title: string;
+  summary: string;
+  recommended_action: string;
+};
+
+type MaintenanceActionSummary = {
+  action_id: string;
+  request_id: string;
+  action_type: string;
+  status: string;
+  summary: string;
+  updated_at: string | null;
+};
+
+type MaintenanceReport = {
+  report_id: string;
+  request_id: string;
+  action_id: string;
+  created_at: string;
+  status: MaintenanceStatus;
+  summary: string;
+  checks: MaintenanceCheck[];
+  findings: MaintenanceFinding[];
+  failed_actions: MaintenanceActionSummary[];
+  stale_actions: MaintenanceActionSummary[];
+  skill_proposals: string[];
+  recommended_next_actions: string[];
+  github_issue_url: string;
+  github_pr_url: string;
   truncated: boolean;
 };
 
@@ -464,7 +509,31 @@ function formatActionResult(result: Record<string, unknown> | null) {
   const keyPoints = Array.isArray(result.key_points) ? result.key_points.filter((item) => typeof item === "string") : [];
   const openQuestions = Array.isArray(result.open_questions) ? result.open_questions.filter((item) => typeof item === "string") : [];
   const nextActions = Array.isArray(result.next_actions) ? result.next_actions.filter((item) => typeof item === "string") : [];
+  const recommendedNextActions = Array.isArray(result.recommended_next_actions)
+    ? result.recommended_next_actions.filter((item) => typeof item === "string")
+    : [];
   const sources = Array.isArray(result.sources) ? result.sources.filter((item) => typeof item === "string") : [];
+  const rawChecks = Array.isArray(result.checks) ? result.checks : [];
+  const checkLines = rawChecks
+    .slice(0, 8)
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return "";
+      }
+      const check = item as Record<string, unknown>;
+      return `- ${String(check.status || "unknown")}: ${String(check.name || "check")} ${String(check.summary || "")}`.trim();
+    })
+    .filter(Boolean);
+  if (checkLines.length || recommendedNextActions.length) {
+    return [
+      summary ? `summary:\n${summary}` : "",
+      checkLines.length ? `checks:\n${checkLines.join("\n")}` : "",
+      recommendedNextActions.length ? `next actions:\n${recommendedNextActions.map((item) => `- ${item}`).join("\n")}` : "",
+      error,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   if (summary || draftReply || keyPoints.length || nextActions.length) {
     return [
       summary ? `summary:\n${summary}` : "",
@@ -531,6 +600,7 @@ function actionVerb(actionType: string) {
     web_scrape: "Extract",
     opportunity_scan: "Scan opportunities",
     daily_assist: "Daily assist",
+    maintenance_report: "Maintenance report",
     account_create: "Create account",
     message_send: "Send message",
   };
@@ -2229,6 +2299,104 @@ function OpportunityPanel({
   );
 }
 
+function MaintenancePanel({
+  report,
+  busy,
+  onRefresh,
+  onReview,
+  onAsk,
+}: {
+  report: MaintenanceReport | null;
+  busy: boolean;
+  onRefresh: () => void;
+  onReview: () => void;
+  onAsk: (message: string) => void;
+}) {
+  const failedChecks = report?.checks.filter((check) => check.status === "failed") || [];
+  const warningChecks = report?.checks.filter((check) => check.status === "warning") || [];
+  const status = report?.status || "unknown";
+  const nextActions = report?.recommended_next_actions || [];
+
+  return (
+    <MotionPanel className="simple-maintenance-panel" delay={0.11}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Maintenance</span>
+          <h2>Health, failures, and self-improvement</h2>
+        </div>
+        <Wrench size={19} />
+      </div>
+
+      <div className="maintenance-summary">
+        <span className={`status-pill ${status}`}>{status}</span>
+        <strong>{report ? summarizeText(report.summary, 150) : "No maintenance report yet"}</strong>
+        <p>
+          {report
+            ? `${report.checks.length} checks, ${report.findings.length} findings, ${report.skill_proposals.length} skill drafts`
+            : "Run a local review to inspect the action ledger and create a report."}
+        </p>
+      </div>
+
+      <div className="maintenance-actions">
+        <button className="button primary" type="button" onClick={onReview} disabled={busy}>
+          <ListChecks size={16} />
+          {busy ? "Reviewing" : "Review now"}
+        </button>
+        <button className="button" type="button" onClick={onRefresh} disabled={busy}>
+          <RefreshCcw size={16} />
+          Latest
+        </button>
+      </div>
+
+      {report && (
+        <div className="maintenance-grid">
+          <div className="maintenance-card">
+            <span className="eyebrow">Failed checks</span>
+            <strong>{failedChecks.length}</strong>
+            <p>{failedChecks[0]?.summary || warningChecks[0]?.summary || "No failed checks in the latest report."}</p>
+          </div>
+          <div className="maintenance-card">
+            <span className="eyebrow">Failed actions</span>
+            <strong>{report.failed_actions.length}</strong>
+            <p>{report.failed_actions[0]?.summary || "No failed or blocked actions reported."}</p>
+          </div>
+          <div className="maintenance-card">
+            <span className="eyebrow">Stale approvals</span>
+            <strong>{report.stale_actions.length}</strong>
+            <p>{report.stale_actions[0]?.summary || "No stale approvals reported."}</p>
+          </div>
+        </div>
+      )}
+
+      {nextActions.length > 0 && (
+        <div className="maintenance-list">
+          <span className="eyebrow">Recommended next</span>
+          {nextActions.slice(0, 4).map((item, index) => (
+            <button
+              type="button"
+              key={`${report?.report_id || "report"}-next-${index}`}
+              onClick={() => onAsk(`Help me handle this maintenance recommendation: ${item}`)}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {report?.skill_proposals.length ? (
+        <details className="maintenance-details">
+          <summary>Skill drafts</summary>
+          <ul>
+            {report.skill_proposals.slice(0, 5).map((item, index) => (
+              <li key={`${report.report_id}-skill-${index}`}>{item}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </MotionPanel>
+  );
+}
+
 function ToolsDrawer({
   open,
   onClose,
@@ -2363,6 +2531,8 @@ function App() {
   const [busyScan, setBusyScan] = useState(false);
   const [dailyAssistResults, setDailyAssistResults] = useState<DailyAssistResult[]>([]);
   const [busyDaily, setBusyDaily] = useState(false);
+  const [maintenanceReport, setMaintenanceReport] = useState<MaintenanceReport | null>(null);
+  const [busyMaintenance, setBusyMaintenance] = useState(false);
 
   const actionCounts = useMemo(() => countActions(actions), [actions]);
   const selectedWorkItem = useMemo(() => workItems.find((item) => item.id === selectedWorkId) || null, [selectedWorkId, workItems]);
@@ -2371,7 +2541,8 @@ function App() {
   const hasSystemError = system.health === "error" || system.models === "error";
   const systemReady = system.health === "ok" && system.models === "ok";
   const hasPendingApproval = actionCounts.proposed > 0;
-  const motionActive = busyRequest || busyStatus || busyCreate || busyScan || busyDaily || Boolean(busyActionId) || activeWorkCount > 0;
+  const motionActive =
+    busyRequest || busyStatus || busyCreate || busyScan || busyDaily || busyMaintenance || Boolean(busyActionId) || activeWorkCount > 0;
   const attentionActive = hasPendingApproval || hasSystemError;
 
   function handleApiError(error: unknown) {
@@ -2447,8 +2618,19 @@ function App() {
     }
   }
 
+  async function refreshMaintenance(showError = false) {
+    try {
+      const data = await apiFetch<{ report: MaintenanceReport | null }>("/maintenance/reports/latest");
+      setMaintenanceReport(data.report);
+    } catch (error) {
+      if (showError) {
+        handleApiError(error);
+      }
+    }
+  }
+
   async function refreshAll() {
-    await Promise.all([refreshSystem(), refreshActions()]);
+    await Promise.all([refreshSystem(), refreshActions(), refreshMaintenance(false)]);
   }
 
   async function submitOrgRequest(message: string, routeDaily = true) {
@@ -2605,6 +2787,24 @@ function App() {
       handleApiError(error);
     } finally {
       setBusyDaily(false);
+    }
+  }
+
+  async function runMaintenanceReview() {
+    setBusyMaintenance(true);
+    try {
+      const report = await apiFetch<MaintenanceReport>("/maintenance/review", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setMaintenanceReport(report);
+      setSelectedOutcomeId(report.action_id);
+      setNotice(`Maintenance review finished ${shortId(report.request_id)}.`);
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
+    } finally {
+      setBusyMaintenance(false);
     }
   }
 
@@ -2795,6 +2995,13 @@ function App() {
             scans={opportunityScans}
             busy={busyScan}
             onScan={(topic) => void runOpportunityScan(topic)}
+            onAsk={(message) => void submitOrgRequest(message, false)}
+          />
+          <MaintenancePanel
+            report={maintenanceReport}
+            busy={busyMaintenance}
+            onRefresh={() => void refreshMaintenance(true)}
+            onReview={() => void runMaintenanceReview()}
             onAsk={(message) => void submitOrgRequest(message, false)}
           />
         </div>

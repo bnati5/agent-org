@@ -348,6 +348,70 @@ class WorkItemsResponse(BaseModel):
     items: list[WorkItem] = Field(default_factory=list)
 
 
+MaintenanceStatus = Literal["passed", "failed", "degraded", "unknown"]
+MaintenanceCheckStatus = Literal["passed", "failed", "warning", "skipped", "unknown"]
+
+
+class MaintenanceCheck(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    status: MaintenanceCheckStatus = "unknown"
+    summary: str = Field(default="", max_length=700)
+    duration_ms: int | None = Field(default=None, ge=0)
+
+
+class MaintenanceFinding(BaseModel):
+    severity: Literal["info", "low", "medium", "high"] = "low"
+    title: str = Field(min_length=1, max_length=180)
+    summary: str = Field(default="", max_length=900)
+    recommended_action: str = Field(default="", max_length=700)
+
+
+class MaintenanceActionSummary(BaseModel):
+    action_id: str = Field(default="", max_length=128)
+    request_id: str = Field(default="", max_length=128)
+    action_type: str = Field(default="", max_length=128)
+    status: str = Field(default="", max_length=64)
+    summary: str = Field(default="", max_length=700)
+    updated_at: datetime | None = None
+
+
+class MaintenanceReportRequest(BaseModel):
+    report_id: str | None = Field(default=None, max_length=128)
+    status: MaintenanceStatus = "unknown"
+    summary: str = Field(min_length=1, max_length=1_200)
+    checks: list[MaintenanceCheck] = Field(default_factory=list, max_length=20)
+    findings: list[MaintenanceFinding] = Field(default_factory=list, max_length=20)
+    failed_actions: list[MaintenanceActionSummary] = Field(default_factory=list, max_length=12)
+    stale_actions: list[MaintenanceActionSummary] = Field(default_factory=list, max_length=12)
+    skill_proposals: list[str] = Field(default_factory=list, max_length=10)
+    recommended_next_actions: list[str] = Field(default_factory=list, max_length=10)
+    github_issue_url: str = Field(default="", max_length=512)
+    github_pr_url: str = Field(default="", max_length=512)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+
+class MaintenanceReportResponse(BaseModel):
+    report_id: str
+    request_id: str
+    action_id: str
+    created_at: datetime
+    status: MaintenanceStatus
+    summary: str
+    checks: list[MaintenanceCheck] = Field(default_factory=list)
+    findings: list[MaintenanceFinding] = Field(default_factory=list)
+    failed_actions: list[MaintenanceActionSummary] = Field(default_factory=list)
+    stale_actions: list[MaintenanceActionSummary] = Field(default_factory=list)
+    skill_proposals: list[str] = Field(default_factory=list)
+    recommended_next_actions: list[str] = Field(default_factory=list)
+    github_issue_url: str = ""
+    github_pr_url: str = ""
+    truncated: bool = False
+
+
+class MaintenanceLatestResponse(BaseModel):
+    report: MaintenanceReportResponse | None = None
+
+
 ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
 ActionRisk = Literal["low", "medium", "high"]
 

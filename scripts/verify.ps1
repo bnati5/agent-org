@@ -285,6 +285,15 @@ for raw in BLOCKED:
         Fail "Org request smoke test failed"
     }
 
+    $maintenance = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/maintenance/review" -Headers $headers -ContentType "application/json" -Body "{}" -TimeoutSec 10
+    if (-not $maintenance.report_id -or -not $maintenance.request_id -or @($maintenance.checks).Count -lt 1) {
+        Fail "Maintenance review smoke test failed"
+    }
+    $latestMaintenance = Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/maintenance/reports/latest" -Headers $headers -TimeoutSec 5
+    if (-not $latestMaintenance.report -or $latestMaintenance.report.report_id -ne $maintenance.report_id) {
+        Fail "Latest maintenance report smoke test failed"
+    }
+
     $actionBody = @{
         request_id = $response.request_id
         proposer = "org_control"

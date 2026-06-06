@@ -41,7 +41,7 @@ To add a capability: define the action type and its tier, add it to the proposal
 
 `docs/master-plan.md` is the north star: the mission, the capability-first operating principle, the org shape, and the ordered roadmap of slices. Any agent, or the system itself, should read it, pick the next unstarted slice, build it on a feature branch, and open a PR with verification evidence.
 
-- Current foundation: web search, public browser read, web scrape, supervised browser write, shared memory, task-aware model routing, and the Opportunity Scout department with bounded parallel execution.
+- Current foundation: web search, public browser read, web scrape, supervised browser write, shared memory, task-aware model routing, Opportunity Scout, Daily Assistant, and Nightly Maintenance with bounded reports.
 - Build the next slice in `docs/master-plan.md` rather than re-deriving direction. Reuse the department pattern documented there (specialized workers, a bounded `graph/pool.run_parallel` fan-out, a tiered action type with a test per decision, an executor, an `org-control` route, and a Control Room surface).
 - A new UI-reachable endpoint must be added to both `apps/control-room/nginx.conf` and `apps/control-room/vite.config.ts`. Both hold the proxy allowlist and the `/api` to `/v1` rewrite, so a missing entry returns 404.
 
@@ -89,6 +89,14 @@ Phase 0H permits local reboot-resilience automation only:
 - Hermes cron may send a no-agent health heartbeat to Telegram every 6 hours.
 - ntfy may be used only for external health failure alerts, with topic values stored in local `.env`.
 - Do not add cloud hosting, paid alerting, public webhooks, or new platform services in Phase 0H.
+
+Phase 2C permits maintenance automation only:
+
+- GitHub Actions may run repo-level nightly maintenance and open issues for findings.
+- Windows Task Scheduler may run `scripts/run-maintenance.ps1` at night for local runtime review.
+- Maintenance may create bounded `maintenance_report` actions and ignored draft skill proposals.
+- Maintenance must never auto-merge, move money, send messages, create accounts, run browser-write actions, execute MCP servers, or call paid cloud models.
+- Control Room and Hermes may trigger only the lightweight `/v1/maintenance/review` endpoint, not shell commands.
 
 ## Security defaults
 

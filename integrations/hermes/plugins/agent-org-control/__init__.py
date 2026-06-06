@@ -22,6 +22,8 @@ SAFE_SEARCH_QUERY_LIMIT = 300
 SAFE_SEARCH_SNIPPET_LIMIT = 500
 SAFE_DAILY_TEXT_LIMIT = 1800
 SAFE_DAILY_LIST_LIMIT = 5
+SAFE_MAINTENANCE_TEXT_LIMIT = 1200
+SAFE_MAINTENANCE_LIST_LIMIT = 5
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -562,6 +564,92 @@ def _handle_org_assist(args: str) -> str:
         return f"assist failed: {_safe_error(error)}"
 
 
+def _safe_maintenance_report(data: dict[str, Any]) -> dict[str, Any]:
+    report = data.get("report") if isinstance(data.get("report"), dict) else data
+    if not isinstance(report, dict):
+        report = {}
+    return {
+        "report_id": _bounded_safe_text(report.get("report_id", ""), 80, single_line=True),
+        "request_id": _bounded_safe_text(report.get("request_id", ""), 80, single_line=True),
+        "action_id": _bounded_safe_text(report.get("action_id", ""), 80, single_line=True),
+        "status": _bounded_safe_text(report.get("status", "unknown"), 32, single_line=True),
+        "summary": _bounded_safe_text(report.get("summary", ""), SAFE_MAINTENANCE_TEXT_LIMIT),
+        "checks": [
+            {
+                "name": _bounded_safe_text(item.get("name", ""), 140, single_line=True),
+                "status": _bounded_safe_text(item.get("status", "unknown"), 40, single_line=True),
+                "summary": _bounded_safe_text(item.get("summary", ""), 240, single_line=True),
+            }
+            for item in (report.get("checks") if isinstance(report.get("checks"), list) else [])[:SAFE_MAINTENANCE_LIST_LIMIT]
+            if isinstance(item, dict)
+        ],
+        "findings": [
+            {
+                "severity": _bounded_safe_text(item.get("severity", "low"), 40, single_line=True),
+                "title": _bounded_safe_text(item.get("title", ""), 140, single_line=True),
+                "summary": _bounded_safe_text(item.get("summary", ""), 240, single_line=True),
+            }
+            for item in (report.get("findings") if isinstance(report.get("findings"), list) else [])[:SAFE_MAINTENANCE_LIST_LIMIT]
+            if isinstance(item, dict)
+        ],
+        "recommended_next_actions": [
+            _bounded_safe_text(item, 280)
+            for item in (report.get("recommended_next_actions") if isinstance(report.get("recommended_next_actions"), list) else [])[
+                :SAFE_MAINTENANCE_LIST_LIMIT
+            ]
+        ],
+        "skill_proposals": [
+            _bounded_safe_text(item, 280)
+            for item in (report.get("skill_proposals") if isinstance(report.get("skill_proposals"), list) else [])[:SAFE_MAINTENANCE_LIST_LIMIT]
+        ],
+    }
+
+
+def _maintenance_via_org_control(run_review: bool = False) -> dict[str, Any]:
+    if run_review:
+        data = _http_call("POST", f"{_org_control_url()}/v1/maintenance/review", payload={})
+    else:
+        data = _http_call("GET", f"{_org_control_url()}/v1/maintenance/reports/latest")
+    return _safe_maintenance_report(data)
+
+
+def _format_maintenance_response(data: dict[str, Any]) -> str:
+    if not data.get("report_id"):
+        return "no maintenance report yet; use /org maintenance review to run a lightweight local review"
+    lines = [
+        f"maintenance: {data.get('status', 'unknown')}",
+        f"request_id: {data.get('request_id', '')}",
+        "",
+        str(data.get("summary", "")).strip(),
+    ]
+    checks = data.get("checks") if isinstance(data.get("checks"), list) else []
+    if checks:
+        lines.append("")
+        lines.append("checks:")
+        for check in checks:
+            lines.append(f"- {check.get('status', 'unknown')}: {check.get('name', '')}, {check.get('summary', '')}")
+    findings = data.get("findings") if isinstance(data.get("findings"), list) else []
+    if findings:
+        lines.append("")
+        lines.append("findings:")
+        for finding in findings:
+            lines.append(f"- {finding.get('severity', 'low')}: {finding.get('title', '')}")
+    next_actions = data.get("recommended_next_actions") if isinstance(data.get("recommended_next_actions"), list) else []
+    if next_actions:
+        lines.append("")
+        lines.append("next actions:")
+        for item in next_actions:
+            lines.append(f"- {item}")
+    return "\n".join(lines).strip()
+
+
+def _handle_org_maintenance(args: str) -> str:
+    try:
+        return _format_maintenance_response(_maintenance_via_org_control(run_review=args.strip().lower() == "review"))
+    except Exception as error:
+        return f"maintenance failed: {_safe_error(error)}"
+
+
 def _handle_org_remember(args: str) -> str:
     content = args.strip()
     if not content:
@@ -614,6 +702,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
             return _handle_org_assist(stripped[len("assist"):].strip())
+        if stripped.lower() == "maintenance" or stripped.lower().startswith("maintenance "):
+            return _handle_org_maintenance(stripped[len("maintenance"):].strip())
         if stripped.lower().startswith("remember "):
             return _handle_org_remember(stripped[len("remember "):].strip())
         if stripped.lower() == "memories":
@@ -814,6 +904,20 @@ def _handle_agentorg_assist(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_maintenance(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        return json.dumps(
+            {
+                "success": True,
+                "response": _maintenance_via_org_control(run_review=bool(params.get("run_review", False))),
+            },
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _is_telegram_context(values: dict[str, Any]) -> bool:
     for key in ("platform", "surface", "session_key", "toolset", "toolsets"):
         value = values.get(key)
@@ -826,11 +930,18 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
     del args, task_id
     if not _is_telegram_context(kwargs):
         return None
-    if tool_name in {"agentorg_request", "agentorg_browse", "agentorg_search", "agentorg_extract", "agentorg_assist"}:
+    if tool_name in {
+        "agentorg_request",
+        "agentorg_browse",
+        "agentorg_search",
+        "agentorg_extract",
+        "agentorg_assist",
+        "agentorg_maintenance",
+    }:
         return None
     return {
         "action": "block",
-        "message": "Telegram sessions can only use agentorg_request, agentorg_browse, agentorg_search, agentorg_extract, and agentorg_assist through org-control.",
+        "message": "Telegram sessions can only use org-control tools through agent-org-control.",
     }
 
 
@@ -961,11 +1072,32 @@ def register(ctx):
         handler=_handle_agentorg_assist,
         description="Run draft-only daily assistant work through org-control.",
     )
+    maintenance_schema = {
+        "name": "agentorg_maintenance",
+        "description": "Read the latest maintenance report or run a lightweight ledger review through org-control.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "run_review": {
+                    "type": "boolean",
+                    "description": "When true, run the lightweight org-control maintenance review.",
+                },
+            },
+            "required": [],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_maintenance",
+        toolset="agent-org-control",
+        schema=maintenance_schema,
+        handler=_handle_agentorg_maintenance,
+        description="Show maintenance status through org-control.",
+    )
     ctx.register_command(
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, assist <task>, propose <type> <target> <desc>, "
+            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, assist <task>, maintenance, propose <type> <target> <desc>, "
             "remember <fact>, memories, actions, approve <id>, deny <id>."
         ),
     )

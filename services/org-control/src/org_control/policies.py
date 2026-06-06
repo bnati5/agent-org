@@ -4,6 +4,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from org_control.audit import contains_secret_like_text
+from org_control.maintenance import maintenance_report_payload_is_safe
 from org_control.models import ActionProposalRequest, ActionRecord, AgentMessageRequest, PolicyDecision
 from org_control.search import query_is_safe
 
@@ -287,6 +288,19 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="daily assistant is draft-only and performs no external writes",
         )
 
+    if request.action_type == "maintenance_report":
+        valid_payload, payload_reason = maintenance_report_payload_is_safe(request.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="maintenance report stores bounded redacted health output with no external writes",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -390,6 +404,16 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved daily assistant can execute draft-only work")
+
+    if action.action_type == "maintenance_report":
+        valid_payload, payload_reason = maintenance_report_payload_is_safe(action.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved maintenance report can be stored")
 
     return PolicyDecision(
         allowed=False,

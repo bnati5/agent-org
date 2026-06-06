@@ -1260,6 +1260,7 @@ select:focus {
 .simple-now-panel,
 .simple-daily-panel,
 .simple-opportunity-panel,
+.simple-maintenance-panel,
 .simple-outcomes-panel {
   overflow: hidden;
 }
@@ -1736,6 +1737,113 @@ select:focus {
   font-size: 11px;
   color: var(--accent, #2563eb);
   word-break: break-all;
+}
+
+.maintenance-summary {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.72), #ffffff);
+  padding: 12px;
+}
+
+.maintenance-summary strong {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.maintenance-summary p {
+  margin: 0;
+  color: var(--ink-soft, #475467);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.maintenance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.maintenance-card {
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 10px;
+}
+
+.maintenance-card strong {
+  display: block;
+  margin: 3px 0;
+  color: var(--ink);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.maintenance-card p {
+  margin: 0;
+  color: var(--ink-soft, #475467);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.maintenance-list {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.maintenance-list button {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--ink);
+  padding: 9px 10px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.35;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.maintenance-list button:hover {
+  border-color: #93c5fd;
+  transform: translateY(-1px);
+}
+
+.maintenance-details {
+  margin-top: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 9px 10px;
+  color: var(--ink-soft, #475467);
+  font-size: 12px;
+}
+
+.maintenance-details summary {
+  color: var(--ink);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.maintenance-details ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
 }
 
 .simple-work-list {
@@ -2541,6 +2649,7 @@ pre {
   .simple-steer,
   .daily-controls,
   .daily-results,
+  .maintenance-grid,
   .simple-approval-card,
   .outcome-question,
   .prompt-box,

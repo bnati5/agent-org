@@ -50,6 +50,32 @@ The watchdog uses ntfy. If no topic exists, the installer writes a private rando
 
 See [phase0h-reboot-resilience.md](phase0h-reboot-resilience.md).
 
+## Nightly Maintenance
+
+Run a local maintenance report:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-maintenance.ps1 -Mode Local -NoDockerSmoke
+```
+
+Install the nightly Windows scheduled task:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-agent-org-maintenance-task.ps1
+```
+
+Remove it:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall-agent-org-maintenance-task.ps1
+```
+
+The task name is `AgentOrgNightlyMaintenance` and the default run time is 3:30 AM local Windows time. Reports are stored under `runtime\maintenance\` and skill draft proposals under `runtime\skill-drafts\`.
+
+Control Room shows the latest report and can trigger only the lightweight org-control review. It cannot run shell commands. GitHub Actions runs the repo-portable nightly workflow and opens issues for findings.
+
+See [phase2c-nightly-maintenance.md](phase2c-nightly-maintenance.md).
+
 ## Stop
 
 ```powershell
@@ -64,6 +90,13 @@ docker compose logs -f org-control
 docker compose logs -f litellm
 docker compose logs -f control-room
 docker compose logs -f searxng
+```
+
+Local maintenance reports:
+
+```powershell
+Get-Content .\runtime\maintenance\latest.md
+Get-ChildItem .\runtime\skill-drafts
 ```
 
 ## Health

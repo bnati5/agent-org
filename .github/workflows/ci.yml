@@ -314,6 +314,22 @@ jobs:
               payload = json.loads(response.read().decode("utf-8"))
           if not payload.get("request_id") or not payload.get("workers"):
               raise SystemExit("org request smoke check failed")
+
+          body = b"{}"
+          request = urllib.request.Request(
+              "http://127.0.0.1:8000/v1/maintenance/review",
+              data=body,
+              headers={"Content-Type": "application/json", **HEADERS},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=15) as response:
+              maintenance = json.loads(response.read().decode("utf-8"))
+          if not maintenance.get("report_id") or not maintenance.get("request_id") or not maintenance.get("checks"):
+              raise SystemExit("maintenance review smoke check failed")
+
+          latest = get_json("http://127.0.0.1:8000/v1/maintenance/reports/latest")
+          if not latest.get("report") or latest["report"].get("report_id") != maintenance["report_id"]:
+              raise SystemExit("latest maintenance report smoke check failed")
           PY
 
       - name: Print Docker diagnostics on failure

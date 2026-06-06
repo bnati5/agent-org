@@ -15,6 +15,11 @@ from org_control.graph.daily import daily_content_is_safe
 from org_control.graph.supervisor import SupervisorRunner
 from org_control.handoffs import HandoffRegistry
 from org_control.llm import LLMClient
+from org_control.maintenance import (
+    build_lightweight_review,
+    maintenance_response_from_action,
+    sanitize_maintenance_report,
+)
 from org_control.memory import MemoryWriteResult, SharedMemoryStore
 from org_control.models import (
     ActionDecisionRequest,
@@ -40,6 +45,9 @@ from org_control.models import (
     MemoryListResponse,
     MemoryRememberRequest,
     MemoryRememberResponse,
+    MaintenanceLatestResponse,
+    MaintenanceReportRequest,
+    MaintenanceReportResponse,
     OpportunityScanRequest,
     OpportunityScanResponse,
     OrgRequest,
@@ -349,6 +357,33 @@ def create_router(
         except OSError:
             pass
 
+    def _record_maintenance_report(request: MaintenanceReportRequest) -> MaintenanceReportResponse:
+        try:
+            report = sanitize_maintenance_report(request)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer=request.source,
+                department="maintenance",
+                action_type="maintenance_report",
+                target=report["report_id"],
+                description=report["summary"],
+                risk="low",
+                payload={"report": report},
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="maintenance report failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(result.output["error"]))
+        return maintenance_response_from_action(result.action)
+
     @router.post("/v1/daily/assist", response_model=DailyAssistResponse, dependencies=[Depends(require_gateway_token)])
     def daily_assist(request: DailyAssistRequest) -> DailyAssistResponse:
         content = request.content or ""
@@ -394,6 +429,39 @@ def create_router(
             action_id=result.action.action_id,
             **result.output,
         )
+
+    @router.post(
+        "/v1/maintenance/reports",
+        response_model=MaintenanceReportResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def create_maintenance_report(request: MaintenanceReportRequest) -> MaintenanceReportResponse:
+        return _record_maintenance_report(request)
+
+    @router.get(
+        "/v1/maintenance/reports/latest",
+        response_model=MaintenanceLatestResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def latest_maintenance_report() -> MaintenanceLatestResponse:
+        records = [
+            record
+            for record in actions.list()
+            if record.action_type == "maintenance_report" and record.status == "executed" and record.result
+        ]
+        if not records:
+            return MaintenanceLatestResponse(report=None)
+        records.sort(key=lambda record: record.updated_at, reverse=True)
+        return MaintenanceLatestResponse(report=maintenance_response_from_action(records[0]))
+
+    @router.post(
+        "/v1/maintenance/review",
+        response_model=MaintenanceReportResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def review_maintenance() -> MaintenanceReportResponse:
+        report = build_lightweight_review(settings, actions.list())
+        return _record_maintenance_report(report)
 
     @router.get("/v1/work-items", response_model=WorkItemsResponse, dependencies=[Depends(require_gateway_token)])
     def work_items(limit: int | None = None) -> WorkItemsResponse:
