@@ -19,7 +19,15 @@ from playwright.async_api import (
 )
 
 from browser_worker.config import Settings
-from browser_worker.models import BrowserActionName, BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
+from browser_worker.models import (
+    BrowserActionName,
+    BrowserActionResponse,
+    BrowserExtractResponse,
+    BrowserReadResponse,
+    BrowserWorkflowResponse,
+    BrowserWorkflowStep,
+    BrowserWorkflowStepResult,
+)
 from browser_worker.security import UrlPolicy, UrlPolicyError
 
 _READ_METHODS = {"GET", "HEAD"}
@@ -244,6 +252,41 @@ class BrowserReader:
                         timeout=self._settings.close_timeout_seconds,
                     )
 
+    async def workflow(
+        self,
+        *,
+        url: str,
+        steps: list[BrowserWorkflowStep],
+        include_screenshot: bool = False,
+    ) -> BrowserWorkflowResponse:
+        context: BrowserContext | None = None
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                await self._policy.validate(url)
+                context = await self._new_context()
+                return await self._workflow_in_context(
+                    context=context,
+                    url=url,
+                    steps=steps,
+                    include_screenshot=include_screenshot,
+                )
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser workflow timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser workflow timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser workflow failed") from exc
+        finally:
+            if context is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        context.close(),
+                        timeout=self._settings.close_timeout_seconds,
+                    )
+
     async def _read_in_context(self, context: BrowserContext, url: str, include_screenshot: bool) -> BrowserReadResponse:
         guard = RequestGuard(self._policy, self._settings.max_requests)
         await context.route("**/*", guard.handle)
@@ -437,6 +480,87 @@ class BrowserReader:
             status_code=response.status,
             action=action,
             selector=selector,
+            truncated=truncated,
+            screenshot_base64=screenshot_base64,
+            screenshot_mime=screenshot_mime,
+        )
+
+    async def _workflow_in_context(
+        self,
+        *,
+        context: BrowserContext,
+        url: str,
+        steps: list[BrowserWorkflowStep],
+        include_screenshot: bool,
+    ) -> BrowserWorkflowResponse:
+        guard = RequestGuard(self._policy, self._settings.max_requests)
+        await context.route("**/*", guard.handle)
+        await context.route_web_socket("**/*", block_websocket)
+        context.on("page", self._configure_page)
+
+        page = await context.new_page()
+        self._configure_page(page)
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=self._settings.navigation_timeout_ms,
+        )
+        if response is None:
+            raise BrowserReadError("navigation did not return an HTTP response")
+
+        await self._policy.validate(page.url)
+        step_results: list[BrowserWorkflowStepResult] = []
+        for index, step in enumerate(steps, start=1):
+            locator = page.locator(step.selector)
+            guard.allow_writes_for_action()
+            await self._perform_action(locator, action=step.action, text=step.text, value=step.value)
+            with suppress(PlaywrightTimeoutError):
+                await page.wait_for_load_state("domcontentloaded", timeout=self._settings.post_action_wait_ms)
+            await self._policy.validate(page.url)
+            step_results.append(
+                BrowserWorkflowStepResult(
+                    index=index,
+                    action=step.action,
+                    selector=step.selector,
+                    final_url=page.url[: self._settings.max_url_chars],
+                    title=(await page.title())[: self._settings.max_title_chars],
+                )
+            )
+
+        final_url = page.url
+        await self._policy.validate(final_url)
+        title = await page.title()
+        page_text = await page.locator("body").inner_text(timeout=self._settings.text_timeout_ms)
+        screenshot_base64 = None
+        screenshot_mime = None
+        screenshot_truncated = False
+
+        if include_screenshot:
+            screenshot = await page.screenshot(
+                type="jpeg",
+                quality=65,
+                full_page=False,
+                timeout=self._settings.screenshot_timeout_ms,
+            )
+            if len(screenshot) > self._settings.max_screenshot_bytes:
+                screenshot = screenshot[: self._settings.max_screenshot_bytes]
+                screenshot_truncated = True
+            screenshot_base64 = base64.b64encode(screenshot).decode("ascii")
+            screenshot_mime = "image/jpeg"
+
+        truncated = (
+            len(title) > self._settings.max_title_chars
+            or len(final_url) > self._settings.max_url_chars
+            or len(page_text) > self._settings.max_text_chars
+            or screenshot_truncated
+        )
+
+        return BrowserWorkflowResponse(
+            title=title[: self._settings.max_title_chars],
+            final_url=final_url[: self._settings.max_url_chars],
+            text=page_text[: self._settings.max_text_chars],
+            status_code=response.status,
+            steps=step_results,
             truncated=truncated,
             screenshot_base64=screenshot_base64,
             screenshot_mime=screenshot_mime,

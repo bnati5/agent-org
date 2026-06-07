@@ -54,6 +54,7 @@ type ActionRisk = "low" | "medium" | "high";
 type ActionType =
   | "browser_read"
   | "browser_write"
+  | "browser_workflow"
   | "web_search"
   | "web_scrape"
   | "opportunity_scan"
@@ -238,6 +239,19 @@ type ActionFormState = {
   target: string;
   description: string;
   risk: ActionRisk;
+  workflow_steps?: BrowserWorkflowStepForm[];
+  include_screenshot?: boolean;
+};
+
+type BrowserWorkflowStepAction = "click" | "type" | "select" | "submit";
+
+type BrowserWorkflowStepForm = {
+  id: string;
+  action: BrowserWorkflowStepAction;
+  selector: string;
+  text: string;
+  value: string;
+  note: string;
 };
 
 type WorkItemStatus = "running" | "complete" | "error";
@@ -390,6 +404,25 @@ const actionPresets: Array<ActionFormState & { label: string; hint: string }> = 
     risk: "low",
   },
   {
+    label: "Browser workflow",
+    hint: "Approve first",
+    action_type: "browser_workflow",
+    target: "https://example.com/form",
+    description: "Run a supervised browser workflow after approval.",
+    risk: "medium",
+    workflow_steps: [
+      {
+        id: "workflow-preset-1",
+        action: "click",
+        selector: "a",
+        text: "",
+        value: "",
+        note: "Click the first useful link.",
+      },
+    ],
+    include_screenshot: false,
+  },
+  {
     label: "Create account draft",
     hint: "Draft only",
     action_type: "account_create",
@@ -471,6 +504,81 @@ function summarizeText(value: string, maxLength = 190) {
   return `${clean.slice(0, maxLength - 3)}...`;
 }
 
+function createWorkflowStep(partial: Partial<BrowserWorkflowStepForm> = {}): BrowserWorkflowStepForm {
+  const id =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `workflow-step-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return {
+    id,
+    action: "click",
+    selector: "",
+    text: "",
+    value: "",
+    note: "",
+    ...partial,
+  };
+}
+
+function cloneActionForm(form: ActionFormState): ActionFormState {
+  return {
+    ...form,
+    workflow_steps: form.workflow_steps?.map((step) => createWorkflowStep(step)),
+  };
+}
+
+function workflowStepsFromForm(form: ActionFormState) {
+  return (form.workflow_steps || [])
+    .map((step) => {
+      const next: Record<string, string> = {
+        action: step.action,
+        selector: step.selector.trim(),
+      };
+      const text = step.text.trim();
+      const value = step.value.trim();
+      const note = step.note.trim();
+      if (text) {
+        next.text = text;
+      }
+      if (value) {
+        next.value = value;
+      }
+      if (note) {
+        next.note = note;
+      }
+      return next;
+    })
+    .filter((step) => step.selector);
+}
+
+function canSubmitActionForm(form: ActionFormState) {
+  if (!form.target.trim() || !form.description.trim()) {
+    return false;
+  }
+  if (form.action_type !== "browser_workflow") {
+    return true;
+  }
+  return workflowStepsFromForm(form).length > 0;
+}
+
+function workflowStepsFromActionPayload(action: ActionRecord): Record<string, unknown>[] {
+  const steps = action.payload?.steps;
+  return Array.isArray(steps) ? steps.filter((step): step is Record<string, unknown> => Boolean(step) && typeof step === "object") : [];
+}
+
+function workflowStepsFromActionResult(action: ActionRecord): Record<string, unknown>[] {
+  const steps = action.result?.steps;
+  return Array.isArray(steps) ? steps.filter((step): step is Record<string, unknown> => Boolean(step) && typeof step === "object") : [];
+}
+
+function formatWorkflowStep(step: Record<string, unknown>, index: number) {
+  const action = typeof step.action === "string" ? step.action : "step";
+  const selector = typeof step.selector === "string" ? step.selector : "";
+  const status = typeof step.status === "string" ? step.status : "";
+  const note = typeof step.note === "string" ? step.note : "";
+  return [String(index + 1), action, selector, status, note].filter(Boolean).join(" ");
+}
+
 function looksLikeDailyAssistRequest(value: string) {
   return /\b(summarize|summary|draft|reply|respond|key points|todo|to-do|next actions)\b/i.test(value);
 }
@@ -513,6 +621,22 @@ function formatActionResult(result: Record<string, unknown> | null) {
     ? result.recommended_next_actions.filter((item) => typeof item === "string")
     : [];
   const sources = Array.isArray(result.sources) ? result.sources.filter((item) => typeof item === "string") : [];
+  const workflowSteps = Array.isArray(result.steps)
+    ? result.steps.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    : [];
+  if (workflowSteps.length) {
+    const stepLines = workflowSteps.slice(0, 8).map((step, index) => `- ${formatWorkflowStep(step, index)}`);
+    return [
+      title ? `title: ${title}` : "",
+      statusCode,
+      finalUrl ? `final_url: ${finalUrl}` : "",
+      stepLines.length ? `steps:\n${stepLines.join("\n")}` : "",
+      text ? `text:\n${text}` : "",
+      error,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   const rawChecks = Array.isArray(result.checks) ? result.checks : [];
   const checkLines = rawChecks
     .slice(0, 8)
@@ -596,6 +720,7 @@ function actionVerb(actionType: string) {
   const labels: Record<string, string> = {
     browser_read: "Read",
     browser_write: "Write",
+    browser_workflow: "Workflow",
     web_search: "Search",
     web_scrape: "Extract",
     opportunity_scan: "Scan opportunities",
@@ -1110,7 +1235,46 @@ function ActionComposer({
   onSubmit: (form: ActionFormState) => void;
   busy: boolean;
 }) {
-  const [form, setForm] = useState<ActionFormState>(actionPresets[0]);
+  const [form, setForm] = useState<ActionFormState>(() => cloneActionForm(actionPresets[0]));
+  const isWorkflow = form.action_type === "browser_workflow";
+
+  function updateActionType(actionType: ActionType) {
+    setForm((current) => {
+      const next = {
+        ...current,
+        action_type: actionType,
+        risk: actionType === "browser_workflow" ? "medium" : current.risk,
+      };
+      if (actionType === "browser_workflow" && !next.workflow_steps?.length) {
+        next.workflow_steps = [createWorkflowStep()];
+      }
+      return next;
+    });
+  }
+
+  function updateWorkflowStep(id: string, patch: Partial<BrowserWorkflowStepForm>) {
+    setForm((current) => ({
+      ...current,
+      workflow_steps: (current.workflow_steps || [createWorkflowStep()]).map((step) => (step.id === id ? { ...step, ...patch } : step)),
+    }));
+  }
+
+  function addWorkflowStep() {
+    setForm((current) => ({
+      ...current,
+      workflow_steps: [...(current.workflow_steps || []), createWorkflowStep()],
+    }));
+  }
+
+  function removeWorkflowStep(id: string) {
+    setForm((current) => {
+      const remaining = (current.workflow_steps || []).filter((step) => step.id !== id);
+      return {
+        ...current,
+        workflow_steps: remaining.length ? remaining : [createWorkflowStep()],
+      };
+    });
+  }
 
   return (
     <MotionPanel className="panel action-composer" delay={0.16}>
@@ -1124,7 +1288,7 @@ function ActionComposer({
 
       <div className="preset-grid">
         {actionPresets.map((preset) => (
-          <motion.button className="preset-card" type="button" key={preset.label} onClick={() => setForm(preset)} whileHover={{ y: -2 }}>
+          <motion.button className="preset-card" type="button" key={preset.label} onClick={() => setForm(cloneActionForm(preset))} whileHover={{ y: -2 }}>
             <strong>{preset.label}</strong>
             <span>{preset.hint}</span>
           </motion.button>
@@ -1134,9 +1298,10 @@ function ActionComposer({
       <div className="form-grid">
         <label>
           Action
-          <select value={form.action_type} onChange={(event) => setForm({ ...form, action_type: event.target.value as ActionType })}>
+          <select value={form.action_type} onChange={(event) => updateActionType(event.target.value as ActionType)}>
             <option value="browser_read">browser_read</option>
             <option value="browser_write">browser_write</option>
+            <option value="browser_workflow">browser_workflow</option>
             <option value="web_search">web_search</option>
             <option value="web_scrape">web_scrape</option>
             <option value="account_create">account_create</option>
@@ -1160,16 +1325,115 @@ function ActionComposer({
         Description
         <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows={3} />
       </label>
+      {isWorkflow && (
+        <div className="workflow-builder">
+          <div className="workflow-builder-head">
+            <div>
+              <strong>Workflow steps</strong>
+              <span>Runs only after you approve and then execute it.</span>
+            </div>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={Boolean(form.include_screenshot)}
+                onChange={(event) => setForm({ ...form, include_screenshot: event.target.checked })}
+              />
+              Screenshot
+            </label>
+          </div>
+          {(form.workflow_steps || [createWorkflowStep()]).map((step, index) => (
+            <div className="workflow-step-row" key={step.id}>
+              <span className="workflow-step-index">{index + 1}</span>
+              <label>
+                Do
+                <select value={step.action} onChange={(event) => updateWorkflowStep(step.id, { action: event.target.value as BrowserWorkflowStepAction })}>
+                  <option value="click">click</option>
+                  <option value="type">type</option>
+                  <option value="select">select</option>
+                  <option value="submit">submit</option>
+                </select>
+              </label>
+              <label className="workflow-selector">
+                Selector
+                <input value={step.selector} onChange={(event) => updateWorkflowStep(step.id, { selector: event.target.value })} placeholder="#email" />
+              </label>
+              <label>
+                Text
+                <input value={step.text} onChange={(event) => updateWorkflowStep(step.id, { text: event.target.value })} placeholder="For type" />
+              </label>
+              <label>
+                Value
+                <input value={step.value} onChange={(event) => updateWorkflowStep(step.id, { value: event.target.value })} placeholder="For select" />
+              </label>
+              <label className="workflow-note">
+                Note
+                <input value={step.note} onChange={(event) => updateWorkflowStep(step.id, { note: event.target.value })} placeholder="Why this step matters" />
+              </label>
+              <button className="icon-button" type="button" onClick={() => removeWorkflowStep(step.id)} aria-label={`Remove workflow step ${index + 1}`}>
+                <X size={15} />
+              </button>
+            </div>
+          ))}
+          <button className="button small" type="button" onClick={addWorkflowStep} disabled={(form.workflow_steps || []).length >= 8}>
+            <Plus size={15} />
+            Add step
+          </button>
+        </div>
+      )}
       <button
         className="button primary"
         type="button"
         onClick={() => onSubmit(form)}
-        disabled={busy || !form.target.trim() || !form.description.trim()}
+        disabled={busy || !canSubmitActionForm(form)}
       >
         <Plus size={16} />
         Add to queue
       </button>
     </MotionPanel>
+  );
+}
+
+function WorkflowStepList({
+  title,
+  steps,
+  compact = false,
+}: {
+  title: string;
+  steps: Record<string, unknown>[];
+  compact?: boolean;
+}) {
+  if (!steps.length) {
+    return null;
+  }
+  return (
+    <div className={`workflow-step-list ${compact ? "compact" : ""}`}>
+      <strong>{title}</strong>
+      {steps.slice(0, 8).map((step, index) => {
+        const action = typeof step.action === "string" ? step.action : "step";
+        const selector = typeof step.selector === "string" ? step.selector : "";
+        const status = typeof step.status === "string" ? step.status : "";
+        const note = typeof step.note === "string" ? step.note : "";
+        const hasText = typeof step.text === "string" && step.text.length > 0;
+        const hasValue = typeof step.value === "string" && step.value.length > 0;
+        return (
+          <div className="workflow-step-item" key={`${title}-${index}-${action}-${selector}`}>
+            <span>{index + 1}</span>
+            <div>
+              <strong>
+                {action}
+                {status ? `, ${status}` : ""}
+              </strong>
+              <p>{selector || "selector not shown"}</p>
+              {(note || hasText || hasValue) && (
+                <small>
+                  {[note, hasText ? "text configured" : "", hasValue ? "value configured" : ""].filter(Boolean).join(" | ")}
+                </small>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1254,6 +1518,9 @@ function ActionQueue({
               </button>
               <p>{action.description}</p>
               <span className="target-line">{action.target}</span>
+              {action.action_type === "browser_workflow" && (
+                <WorkflowStepList title="Planned steps" steps={workflowStepsFromActionPayload(action)} compact />
+              )}
               <div className="queue-meta">
                 <span className={`status-pill ${action.risk}`}>risk {action.risk}</span>
                 <span>{action.decision.required_approval_level || (action.status === "approved" ? "auto-approved" : "no approval needed")}</span>
@@ -1339,6 +1606,12 @@ function DetailsPanel({
             <Play size={16} />
             Execute approved action
           </button>
+        )}
+        {action.action_type === "browser_workflow" && (
+          <>
+            <WorkflowStepList title="Planned steps" steps={workflowStepsFromActionPayload(action)} />
+            <WorkflowStepList title="Executed steps" steps={workflowStepsFromActionResult(action)} />
+          </>
         )}
         {action.result && (
           <div className="result-box">
@@ -2811,17 +3084,29 @@ function App() {
   async function proposeAction(form: ActionFormState) {
     setBusyCreate(true);
     try {
-      const action = await apiFetch<ActionRecord>("/actions/propose", {
-        method: "POST",
-        body: JSON.stringify({
-          proposer: "control_room",
-          department: "phase0",
-          action_type: form.action_type,
-          target: form.target.trim(),
-          description: form.description.trim(),
-          risk: form.risk,
-        }),
-      });
+      const action =
+        form.action_type === "browser_workflow"
+          ? await apiFetch<ActionRecord>("/browser/workflow", {
+              method: "POST",
+              body: JSON.stringify({
+                url: form.target.trim(),
+                steps: workflowStepsFromForm(form),
+                department: "browser",
+                source: "control_room",
+                include_screenshot: Boolean(form.include_screenshot),
+              }),
+            })
+          : await apiFetch<ActionRecord>("/actions/propose", {
+              method: "POST",
+              body: JSON.stringify({
+                proposer: "control_room",
+                department: "phase0",
+                action_type: form.action_type,
+                target: form.target.trim(),
+                description: form.description.trim(),
+                risk: form.risk,
+              }),
+            });
       let nextAction = action;
       if (action.status === "approved" && (action.action_type === "browser_read" || action.action_type === "web_search" || action.action_type === "web_scrape")) {
         const executed = await apiFetch<ActionExecuteResponse>(`/actions/${action.action_id}/execute`, {

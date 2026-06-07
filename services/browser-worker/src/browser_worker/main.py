@@ -14,6 +14,8 @@ from browser_worker.models import (
     BrowserExtractResponse,
     BrowserReadRequest,
     BrowserReadResponse,
+    BrowserWorkflowRequest,
+    BrowserWorkflowResponse,
 )
 from browser_worker.reader import BrowserReadError, BrowserReader, BrowserReadTimeout, ChromiumManager
 from browser_worker.security import UrlPolicyError
@@ -34,6 +36,14 @@ class Reader(Protocol):
         value: str | None = None,
         include_screenshot: bool = False,
     ) -> BrowserActionResponse: ...
+
+    async def workflow(
+        self,
+        *,
+        url: str,
+        steps: list,
+        include_screenshot: bool = False,
+    ) -> BrowserWorkflowResponse: ...
 
 
 def create_app(settings: Settings | None = None, reader: Reader | None = None) -> FastAPI:
@@ -91,6 +101,21 @@ def create_app(settings: Settings | None = None, reader: Reader | None = None) -
                 selector=payload.selector,
                 text=payload.text,
                 value=payload.value,
+                include_screenshot=payload.include_screenshot,
+            )
+        except UrlPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/workflow", response_model=BrowserWorkflowResponse)
+    async def browser_workflow(payload: BrowserWorkflowRequest, request: Request) -> BrowserWorkflowResponse:
+        try:
+            return await request.app.state.browser_reader.workflow(
+                url=payload.url,
+                steps=payload.steps,
                 include_screenshot=payload.include_screenshot,
             )
         except UrlPolicyError as exc:

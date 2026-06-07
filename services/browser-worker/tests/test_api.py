@@ -3,13 +3,16 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from browser_worker.main import create_app
-from browser_worker.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
+from browser_worker.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse, BrowserWorkflowResponse
 from browser_worker.reader import BrowserReadError, BrowserReadTimeout
 from browser_worker.security import UrlPolicyError
 
 
 class StubReader:
-    def __init__(self, result: BrowserReadResponse | BrowserExtractResponse | BrowserActionResponse | Exception) -> None:
+    def __init__(
+        self,
+        result: BrowserReadResponse | BrowserExtractResponse | BrowserActionResponse | BrowserWorkflowResponse | Exception,
+    ) -> None:
         self.result = result
 
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse:
@@ -32,6 +35,17 @@ class StubReader:
         value: str | None = None,
         include_screenshot: bool = False,
     ) -> BrowserActionResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    async def workflow(
+        self,
+        *,
+        url: str,
+        steps: list,
+        include_screenshot: bool = False,
+    ) -> BrowserWorkflowResponse:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -140,3 +154,68 @@ def test_action_rejects_missing_type_text() -> None:
         )
 
     assert response.status_code == 502
+
+
+def test_workflow_returns_browser_result() -> None:
+    result = BrowserWorkflowResponse(
+        title="Example",
+        final_url="https://public.example/done",
+        text="Done",
+        status_code=200,
+        steps=[
+            {
+                "index": 1,
+                "action": "type",
+                "selector": "#name",
+                "final_url": "https://public.example/form",
+                "title": "Example",
+                "status": "completed",
+            },
+            {
+                "index": 2,
+                "action": "submit",
+                "selector": "#submit",
+                "final_url": "https://public.example/done",
+                "title": "Example",
+                "status": "completed",
+            },
+        ],
+    )
+    with TestClient(create_app(reader=StubReader(result))) as client:
+        response = client.post(
+            "/v1/browser/workflow",
+            json={
+                "url": "https://public.example/form",
+                "steps": [
+                    {"action": "type", "selector": "#name", "text": "Nathy"},
+                    {"action": "submit", "selector": "#submit"},
+                ],
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == result.model_dump()
+
+
+def test_workflow_rejects_too_many_steps() -> None:
+    with TestClient(create_app(reader=StubReader(UrlPolicyError("unused")))) as client:
+        response = client.post(
+            "/v1/browser/workflow",
+            json={
+                "url": "https://public.example/form",
+                "steps": [{"action": "click", "selector": "#go"} for _ in range(9)],
+            },
+        )
+
+    assert response.status_code == 422
+
+
+def test_workflow_maps_policy_errors() -> None:
+    with TestClient(create_app(reader=StubReader(UrlPolicyError("blocked")))) as client:
+        response = client.post(
+            "/v1/browser/workflow",
+            json={"url": "http://127.0.0.1", "steps": [{"action": "click", "selector": "#go"}]},
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "blocked"}

@@ -73,6 +73,7 @@ The Docker proxy exposes only these browser-facing API paths:
 - `POST /api/actions/{action_id}/reject`
 - `POST /api/actions/{action_id}/execute`
 - `POST /api/browser/read`
+- `POST /api/browser/workflow`
 - `POST /api/search`
 - `POST /api/daily/assist`
 - `GET /api/maintenance/reports/latest`
@@ -105,6 +106,8 @@ Do not paste tokens into chat, issue comments, docs, or commits.
 - Create proposed actions through `POST /api/actions/propose`.
 - Search the public web through `web_search`, which routes through `org-control` and internal SearXNG.
 - Extract rendered public pages through `web_scrape`, which routes through `org-control` and the isolated browser worker.
+- Propose supervised multi-step browser workflows through `browser_workflow`.
+- Show planned workflow steps before approval and executed step results after execution.
 - List pending, approved, completed, rejected, and blocked actions from `/api/actions`.
 - Approve or deny pending actions.
 - Execute an approved action when `org-control` has a safe executor for it.
@@ -151,6 +154,14 @@ Maintenance -> Review now
 ```
 
 The expected result is a latest report card with check counts, failed actions, stale approvals, and recommended next actions. It does not run PowerShell from the browser.
+
+The supervised browser workflow path is:
+
+```text
+Tools -> Browser workflow -> enter public URL -> add steps -> Add to queue -> Approve -> Execute
+```
+
+`browser_workflow` does not auto-execute. It requires approval first and then an explicit execute click. This keeps multi-step browser interaction visible without blocking public reads and searches.
 
 ## Self Repair Boundary
 

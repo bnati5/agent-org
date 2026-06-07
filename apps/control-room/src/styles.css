@@ -1055,6 +1055,135 @@ select:focus {
   gap: 10px;
 }
 
+.workflow-builder {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  padding: 11px;
+}
+
+.workflow-builder-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.workflow-builder-head strong,
+.workflow-step-list > strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.workflow-builder-head span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
+.check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  white-space: nowrap;
+}
+
+.check-row input {
+  width: 16px;
+  height: 16px;
+}
+
+.workflow-step-row {
+  display: grid;
+  grid-template-columns: 28px 92px minmax(120px, 1fr) minmax(96px, 0.8fr) minmax(96px, 0.8fr) minmax(120px, 1fr) 34px;
+  align-items: end;
+  gap: 8px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 10px;
+}
+
+.workflow-step-index {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--slate);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.workflow-selector,
+.workflow-note {
+  min-width: 0;
+}
+
+.workflow-step-list {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.workflow-step-list.compact {
+  margin: 9px 0 0;
+}
+
+.workflow-step-item {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 8px;
+}
+
+.workflow-step-item > span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: var(--primary-dark);
+  font-size: 11px;
+  font-weight: 820;
+}
+
+.workflow-step-item strong,
+.workflow-step-item p,
+.workflow-step-item small {
+  display: block;
+}
+
+.workflow-step-item strong {
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.workflow-step-item p {
+  margin: 3px 0 0;
+  color: var(--slate);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.workflow-step-item small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 720;
+}
+
 .workstream-panel {
   display: grid;
   gap: 10px;
@@ -2698,6 +2827,17 @@ pre {
 
   .preset-grid {
     grid-template-columns: 1fr;
+  }
+
+  .workflow-step-row {
+    grid-template-columns: 28px 1fr;
+    align-items: stretch;
+  }
+
+  .workflow-step-row label,
+  .workflow-step-row .workflow-selector,
+  .workflow-step-row .workflow-note {
+    grid-column: 1 / -1;
   }
 
   .chat-thread {

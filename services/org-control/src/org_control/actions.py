@@ -37,6 +37,7 @@ SECRET_KEY_PARTS = ("token", "secret", "password", "credential", "api_key", "api
 ACTION_RISK = {
     "browser_read": "low",
     "browser_write": "medium",
+    "browser_workflow": "medium",
     "web_search": "low",
     "web_scrape": "low",
     "opportunity_scan": "low",
@@ -339,6 +340,34 @@ class ActionLedger:
             else:
                 try:
                     output = self.browser.write_public_url(action.target, action.payload)
+                except BrowserExecutionError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "browser_workflow":
+            if request.dry_run:
+                output = {
+                    "dry_run": True,
+                    "url": action.target,
+                    "executor": "browser-worker",
+                    "step_count": len(action.payload.get("steps", [])) if isinstance(action.payload.get("steps"), list) else 0,
+                }
+            else:
+                try:
+                    output = self.browser.workflow_public_url(action.target, action.payload)
                 except BrowserExecutionError as error:
                     failed_action = action.model_copy(
                         update={

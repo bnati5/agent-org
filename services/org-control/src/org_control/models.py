@@ -194,6 +194,7 @@ class BrowserExtractResponse(BaseModel):
 
 
 BrowserActionName = Literal["click", "type", "select", "submit"]
+MAX_BROWSER_WORKFLOW_STEPS = 8
 
 
 class BrowserActionRequest(BaseModel):
@@ -216,6 +217,44 @@ class BrowserActionResponse(BaseModel):
     status_code: int | None = None
     action: BrowserActionName
     selector: str
+    truncated: bool = False
+    screenshot_base64: str | None = None
+    screenshot_mime: str | None = None
+
+
+class BrowserWorkflowStep(BaseModel):
+    action: BrowserActionName
+    selector: str = Field(min_length=1, max_length=512)
+    text: str | None = Field(default=None, max_length=2_000)
+    value: str | None = Field(default=None, max_length=512)
+    note: str = Field(default="", max_length=240)
+
+
+class BrowserWorkflowRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4_096)
+    steps: list[BrowserWorkflowStep] = Field(min_length=1, max_length=MAX_BROWSER_WORKFLOW_STEPS)
+    department: str = Field(default="browser", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+    include_screenshot: bool = False
+
+
+class BrowserWorkflowStepResult(BaseModel):
+    index: int
+    action: BrowserActionName
+    selector: str
+    final_url: str
+    title: str
+    status: str = "completed"
+
+
+class BrowserWorkflowResponse(BaseModel):
+    request_id: str
+    action_id: str
+    title: str
+    final_url: str
+    text: str
+    status_code: int | None = None
+    steps: list[BrowserWorkflowStepResult]
     truncated: bool = False
     screenshot_base64: str | None = None
     screenshot_mime: str | None = None

@@ -70,9 +70,11 @@ table. Every capability is an action type behind the ledger, never a free-form c
    maintenance inspects runtime actions and GitHub Actions runs repo audits. It stores bounded
    `maintenance_report` actions, opens issues for findings, drafts skill proposals under
    ignored runtime, and never auto-merges. See `docs/phase2c-nightly-maintenance.md`.
-5. NEXT Slice 2D: Account-creation and multi-step human-like browser workflows. Supervised single
-   sessions promoted to unattended only after several clean approved runs.
-6. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
+5. DONE Slice 2D: Supervised browser workflows. It adds ledger-backed `browser_workflow`
+   proposals, one-context bounded browser steps, Control Room workflow building, and Hermes
+   `/org workflow` plus `/org execute`. Persistent profiles and unattended account templates
+   are intentionally deferred. See `docs/phase2d-browser-workflows.md`.
+6. NEXT Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
    into ignored quarantine, run read-only scanners in a network-isolated hardened worker, gate
    a developer patch at `step_up`. Scan-only first, patch-and-promote second. Never execute
    cloned code in `org-control`. Roadmap-flagged high risk; do not rush.

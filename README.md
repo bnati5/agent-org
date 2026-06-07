@@ -13,7 +13,7 @@ Phase 0 Connect is a local-first control plane prototype. It uses mature tools w
 - Repo-tracked Hermes plugin source for the controlled `/org` Telegram path.
 - Local Control Room web UI for chat, dashboards, action creation, approvals, repair hints, and audit review.
 - Shared Hermes-compatible persistent memory across Telegram and Control Room.
-- Isolated Playwright browser worker for autonomous public-web reads, rendered markdown extraction, and supervised, human-approved single-action writes (click, type, select, submit).
+- Isolated Playwright browser worker for autonomous public-web reads, rendered markdown extraction, supervised single-action writes, and human-approved multi-step browser workflows.
 - Internal egress proxy that forces browser-worker web traffic through public-web target validation.
 - Opportunity Scout department: a parallel team (scout, scrape, triage, verify, report) that finds and ranks money and value opportunities and returns a summarized, sourced report through `POST /v1/opportunities/scan` and the Control Room.
 - Daily Assistant department: a draft-only team that summarizes pasted text and public URLs, extracts decisions, suggests next actions, and drafts replies through `POST /v1/daily/assist`, Control Room, and Hermes `/org assist`.
@@ -253,6 +253,25 @@ Current Control Room workflow:
 4. Ask follow-up questions about a selected outcome.
 5. Approve or deny queued actions when the UI asks.
 6. Open `Tools` only for detailed queue, audit, repair, or action creation work.
+
+Supervised browser workflows:
+
+1. Open `Tools`.
+2. Choose `Browser workflow`.
+3. Enter a public URL and up to eight steps.
+4. Add the action to the queue.
+5. Approve it.
+6. Execute the approved workflow.
+
+Telegram workflow commands:
+
+```text
+/org workflow <url> <json_steps>
+/org approve <action_id>
+/org execute <action_id>
+```
+
+See [docs/phase2d-browser-workflows.md](docs/phase2d-browser-workflows.md).
 
 ## Autonomy Direction
 

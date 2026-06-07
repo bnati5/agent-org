@@ -13,6 +13,7 @@ MANAGERS = {"executive_manager", "department_manager", "same_department_manager"
 WORKERS = {"research_worker", "planning_worker", "worker_agent"}
 DAILY_MAX_URLS = 3
 DAILY_MAX_CONTENT_CHARS = 20_000
+BROWSER_WORKFLOW_MAX_STEPS = 8
 
 
 def _role(agent: str) -> str:
@@ -70,7 +71,29 @@ def _valid_browser_write_payload(payload: dict) -> tuple[bool, str]:
         value = payload.get("value")
         if not isinstance(value, str) or len(value) > 512:
             return False, "browser_write select action requires bounded value"
+    for field in ("text", "value"):
+        value = payload.get(field)
+        if isinstance(value, str) and contains_secret_like_text(value):
+            return False, f"browser_write {field} contains secret-shaped text"
     return True, "browser_write payload is valid"
+
+
+def _valid_browser_workflow_payload(payload: dict) -> tuple[bool, str]:
+    steps = payload.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return False, "browser_workflow payload requires at least one step"
+    if len(steps) > BROWSER_WORKFLOW_MAX_STEPS:
+        return False, "browser_workflow accepts at most eight steps"
+    for index, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            return False, f"browser_workflow step {index} must be an object"
+        valid, reason = _valid_browser_write_payload(step)
+        if not valid:
+            return False, f"browser_workflow step {index}: {reason}"
+        note = step.get("note", "")
+        if note is not None and (not isinstance(note, str) or len(note) > 240):
+            return False, f"browser_workflow step {index} note must be bounded"
+    return True, "browser_workflow payload is valid"
 
 
 def _valid_daily_payload(payload: dict) -> tuple[bool, str]:
@@ -229,6 +252,27 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             required_approval_level="human",
         )
 
+    if request.action_type == "browser_workflow":
+        valid_target, target_reason = _public_web_target(request.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_browser_workflow_payload(request.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="browser_workflow is supervised and requires human approval before bounded multi-step browser execution",
+            required_approval_level="human",
+        )
+
     if request.action_type == "web_search":
         query_safe, reason = query_is_safe(request.target)
         if not query_safe:
@@ -357,6 +401,23 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved browser_write can execute one bounded browser action")
+
+    if action.action_type == "browser_workflow":
+        valid_target, target_reason = _public_web_target(action.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_browser_workflow_payload(action.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved browser_workflow can execute bounded browser steps")
 
     if action.action_type == "web_search":
         query_safe, reason = query_is_safe(action.target)
