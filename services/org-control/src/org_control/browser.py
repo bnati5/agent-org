@@ -6,7 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from org_control.config import Settings
-from org_control.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse
+from org_control.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse, BrowserWorkflowResponse
 
 
 class BrowserExecutionError(RuntimeError):
@@ -46,6 +46,19 @@ class BrowserExecutor:
         }
         decoded = self._call_worker("/v1/browser/action", json.dumps(worker_payload).encode("utf-8"))
         return BrowserActionResponse(
+            request_id="worker-only",
+            action_id="worker-only",
+            **decoded,
+        ).model_dump(exclude={"request_id", "action_id"})
+
+    def workflow_public_url(self, url: str, payload: dict) -> dict:
+        worker_payload = {
+            "url": url,
+            "steps": payload.get("steps", []),
+            "include_screenshot": bool(payload.get("include_screenshot", False)),
+        }
+        decoded = self._call_worker("/v1/browser/workflow", json.dumps(worker_payload).encode("utf-8"))
+        return BrowserWorkflowResponse(
             request_id="worker-only",
             action_id="worker-only",
             **decoded,

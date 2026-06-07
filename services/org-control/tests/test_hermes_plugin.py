@@ -160,6 +160,18 @@ def test_telegram_tool_guard_allows_agentorg_extract():
     assert decision is None
 
 
+def test_telegram_tool_guard_allows_agentorg_workflow():
+    plugin = load_plugin()
+
+    decision = plugin._block_non_org_tools_in_telegram(
+        tool_name="agentorg_workflow",
+        args={"url": "https://example.test/", "steps": [{"action": "click", "selector": "button"}]},
+        platform="telegram",
+    )
+
+    assert decision is None
+
+
 def test_telegram_tool_guard_allows_agentorg_assist():
     plugin = load_plugin()
 
@@ -257,6 +269,27 @@ def test_register_includes_agentorg_extract_tool():
     extract = next(tool for tool in tools if tool["name"] == "agentorg_extract")
     assert extract["schema"]["parameters"]["required"] == ["url"]
     assert extract["handler"] is plugin._handle_agentorg_extract
+
+
+def test_register_includes_agentorg_workflow_tool():
+    plugin = load_plugin()
+    tools = []
+
+    class FakeContext:
+        def register_tool(self, **kwargs):
+            tools.append(kwargs)
+
+        def register_command(self, *args, **kwargs):
+            pass
+
+        def register_hook(self, *args, **kwargs):
+            pass
+
+    plugin.register(FakeContext())
+
+    workflow = next(tool for tool in tools if tool["name"] == "agentorg_workflow")
+    assert workflow["schema"]["parameters"]["required"] == ["url", "steps"]
+    assert workflow["handler"] is plugin._handle_agentorg_workflow
 
 
 def test_register_includes_agentorg_assist_tool():
@@ -503,6 +536,87 @@ _SAMPLE_APPROVED_MESSAGE_SEND = {
     "decision": {"allowed": True, "reason": "approved via telegram", "required_approval_level": None},
 }
 
+_SAMPLE_WORKFLOW_ACTION = {
+    **_SAMPLE_PROPOSED_ACTION,
+    "action_id": "12121212-0000-0000-0000-000000000012",
+    "request_id": "req-workflow",
+    "action_type": "browser_workflow",
+    "target": "https://example.test/form",
+    "description": "Run supervised browser workflow with 2 steps from hermes_telegram.",
+    "risk": "medium",
+    "decision": {
+        "allowed": True,
+        "reason": "browser_workflow is supervised and requires human approval before bounded multi-step browser execution",
+        "required_approval_level": "human",
+    },
+    "payload": {
+        "steps": [
+            {"action": "type", "selector": "#name", "text": "Nathy", "note": "Fill name."},
+            {"action": "submit", "selector": "form", "note": "Submit form."},
+        ],
+        "include_screenshot": False,
+    },
+}
+
+_SAMPLE_APPROVED_WORKFLOW_ACTION = {
+    **_SAMPLE_WORKFLOW_ACTION,
+    "status": "approved",
+    "decision": {"allowed": True, "reason": "approved via telegram", "required_approval_level": None},
+}
+
+_SAMPLE_EXECUTED_WORKFLOW_RESULT = {
+    "action": {
+        **_SAMPLE_APPROVED_WORKFLOW_ACTION,
+        "status": "executed",
+        "result": {
+            "title": "Workflow Done",
+            "final_url": "https://example.test/done",
+            "text": "Workflow completed.",
+            "steps": [
+                {
+                    "index": 1,
+                    "action": "type",
+                    "selector": "#name",
+                    "status": "completed",
+                    "title": "Form",
+                    "final_url": "https://example.test/form",
+                },
+                {
+                    "index": 2,
+                    "action": "submit",
+                    "selector": "form",
+                    "status": "completed",
+                    "title": "Workflow Done",
+                    "final_url": "https://example.test/done",
+                },
+            ],
+        },
+    },
+    "output": {
+        "title": "Workflow Done",
+        "final_url": "https://example.test/done",
+        "text": "Workflow completed.",
+        "steps": [
+            {
+                "index": 1,
+                "action": "type",
+                "selector": "#name",
+                "status": "completed",
+                "title": "Form",
+                "final_url": "https://example.test/form",
+            },
+            {
+                "index": 2,
+                "action": "submit",
+                "selector": "form",
+                "status": "completed",
+                "title": "Workflow Done",
+                "final_url": "https://example.test/done",
+            },
+        ],
+    },
+}
+
 
 def test_org_propose_subcommand_creates_action(monkeypatch):
     plugin = load_plugin()
@@ -549,6 +663,50 @@ def test_org_propose_missing_args_returns_usage():
     result = plugin._handle_org_command("propose browser_read")
 
     assert "usage" in result.lower()
+
+
+def test_org_workflow_subcommand_proposes_without_execution(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_WORKFLOW_ACTION)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command(
+        'workflow https://example.test/form [{"action":"type","selector":"#name","text":"Nathy"},{"action":"submit","selector":"form"}]'
+    )
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/browser/workflow"
+    assert captured["method"] == "POST"
+    assert captured["payload"]["url"] == "https://example.test/form"
+    assert captured["payload"]["steps"][0]["action"] == "type"
+    assert "proposed [12121212]" in result
+    assert "/org approve 12121212-0000-0000-0000-000000000012" in result
+    assert "/org execute 12121212-0000-0000-0000-000000000012" in result
+
+
+def test_agentorg_workflow_tool_returns_bounded_proposal(monkeypatch):
+    plugin = load_plugin()
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(_SAMPLE_WORKFLOW_ACTION))
+
+    result = json.loads(
+        plugin._handle_agentorg_workflow(
+            {
+                "url": "https://example.test/form",
+                "steps": [{"action": "click", "selector": "button", "note": "Open form."}],
+            }
+        )
+    )
+
+    assert result["success"] is True
+    assert result["response"]["action_id"] == "12121212-0000-0000-0000-000000000012"
+    assert result["response"]["steps"][0]["selector"] == "#name"
 
 
 def test_org_browse_subcommand_executes_auto_approved_browser_read(monkeypatch):
@@ -901,6 +1059,53 @@ def test_org_approve_subcommand_accepts_short_action_id(monkeypatch):
     assert any(u.endswith("/v1/actions") for u in captured_urls)
     assert any("approve" in u for u in captured_urls)
     assert "Agent Org Local Test Page" in result
+
+
+def test_org_approve_subcommand_does_not_execute_browser_workflow(monkeypatch):
+    plugin = load_plugin()
+    captured_urls = []
+
+    def fake_urlopen(request, timeout):
+        captured_urls.append(request.full_url)
+        if request.full_url.endswith("/v1/actions"):
+            return FakeResponse({"actions": [_SAMPLE_WORKFLOW_ACTION]})
+        if "approve" in request.full_url:
+            return FakeResponse(_SAMPLE_APPROVED_WORKFLOW_ACTION)
+        raise AssertionError(f"unexpected URL {request.full_url}")
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("approve 12121212")
+
+    assert any(u.endswith("/v1/actions") for u in captured_urls)
+    assert any("approve" in u for u in captured_urls)
+    assert not any("execute" in u for u in captured_urls)
+    assert "approved [12121212] browser_workflow" in result
+    assert "/org execute 12121212-0000-0000-0000-000000000012" in result
+
+
+def test_org_execute_subcommand_runs_approved_workflow(monkeypatch):
+    plugin = load_plugin()
+    captured_urls = []
+
+    def fake_urlopen(request, timeout):
+        captured_urls.append(request.full_url)
+        if request.full_url.endswith("/v1/actions"):
+            return FakeResponse({"actions": [_SAMPLE_APPROVED_WORKFLOW_ACTION]})
+        if "execute" in request.full_url:
+            return FakeResponse(_SAMPLE_EXECUTED_WORKFLOW_RESULT)
+        raise AssertionError(f"unexpected URL {request.full_url}")
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("execute 12121212")
+
+    assert any(u.endswith("/v1/actions") for u in captured_urls)
+    assert any("execute" in u for u in captured_urls)
+    assert "executed [12121212] browser_workflow" in result
+    assert "Workflow Done" in result
+    assert "#name completed" in result
 
 
 def test_org_deny_subcommand_rejects_action(monkeypatch):

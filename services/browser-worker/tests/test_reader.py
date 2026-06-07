@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from browser_worker.config import Settings
+from browser_worker.models import BrowserWorkflowStep
 from browser_worker.reader import BrowserReadTimeout, BrowserReader
 from browser_worker.security import UrlPolicy, UrlPolicyError
 
@@ -372,6 +373,85 @@ def test_action_window_consumes_exactly_one_write_then_reverts_to_read_only() ->
         # window is consumed after a single write.
         assert [route.action for route in context.action_routes] == [("continue", None)]
         assert [route.action for route in context.post_action_routes] == [("abort", "blockedbyclient")]
+
+    asyncio.run(run())
+
+
+def test_workflow_runs_multiple_steps_in_one_context_with_one_write_per_step() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        result = await reader.workflow(
+            url="https://public.example/form",
+            steps=[
+                BrowserWorkflowStep(action="type", selector="#name", text="Nathy"),
+                BrowserWorkflowStep(action="click", selector="#submit"),
+            ],
+        )
+        context = browser.contexts[0]
+
+        assert len(browser.contexts) == 1
+        assert context.closed is True
+        assert [route.action for route in context.action_routes] == [("continue", None), ("continue", None)]
+        assert [step.model_dump() for step in result.steps] == [
+            {
+                "index": 1,
+                "action": "type",
+                "selector": "#name",
+                "final_url": "https://public.example/final",
+                "title": "Long page title",
+                "status": "completed",
+            },
+            {
+                "index": 2,
+                "action": "click",
+                "selector": "#submit",
+                "final_url": "https://public.example/final",
+                "title": "Long page title",
+                "status": "completed",
+            },
+        ]
+        assert result.text == "Visible text that is intentionally long"
+
+    asyncio.run(run())
+
+
+def test_workflow_write_window_consumes_each_step_then_blocks_post_action_writes() -> None:
+    async def run() -> None:
+        browser = FakeBrowser(emit_post_during_settle=True)
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        await reader.workflow(
+            url="https://public.example/form",
+            steps=[
+                BrowserWorkflowStep(action="type", selector="#name", text="Nathy"),
+                BrowserWorkflowStep(action="select", selector="#country", value="CA"),
+            ],
+        )
+        context = browser.contexts[0]
+
+        assert [route.action for route in context.action_routes] == [("continue", None), ("continue", None)]
+        assert [route.action for route in context.post_action_routes] == [
+            ("abort", "blockedbyclient"),
+            ("abort", "blockedbyclient"),
+        ]
+
+    asyncio.run(run())
+
+
+def test_workflow_rejects_unsafe_input_before_creating_context() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        reader = BrowserReader(browser, Settings(), policy=UrlPolicy(resolver=resolver))
+
+        with pytest.raises(UrlPolicyError):
+            await reader.workflow(
+                url="http://127.0.0.1/private",
+                steps=[BrowserWorkflowStep(action="click", selector="#go")],
+            )
+
+        assert browser.contexts == []
 
     asyncio.run(run())
 

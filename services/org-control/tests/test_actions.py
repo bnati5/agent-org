@@ -578,6 +578,143 @@ def test_browser_write_failure_is_recorded_as_failed_action(tmp_path, monkeypatc
     assert "action_failed" in [record["event_type"] for record in audit]
 
 
+def test_browser_workflow_requires_human_approval_then_executes_steps(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_workflow(self, url, payload):
+        captured["url"] = url
+        captured["payload"] = payload
+        return {
+            "title": "Workflow done",
+            "final_url": "https://example.com/done",
+            "text": "Thanks",
+            "status_code": 200,
+            "steps": [
+                {
+                    "index": 1,
+                    "action": "type",
+                    "selector": "#name",
+                    "final_url": "https://example.com/form",
+                    "title": "Form",
+                    "status": "completed",
+                },
+                {
+                    "index": 2,
+                    "action": "submit",
+                    "selector": "#submit",
+                    "final_url": "https://example.com/done",
+                    "title": "Workflow done",
+                    "status": "completed",
+                },
+            ],
+            "truncated": False,
+            "screenshot_base64": None,
+            "screenshot_mime": None,
+        }
+
+    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-browser-workflow",
+            "proposer": "org_control",
+            "department": "browser",
+            "action_type": "browser_workflow",
+            "target": "https://example.com/form",
+            "description": "Fill and submit a form.",
+            "risk": "medium",
+            "payload": {
+                "steps": [
+                    {"action": "type", "selector": "#name", "text": "Nathy"},
+                    {"action": "submit", "selector": "#submit"},
+                ]
+            },
+        },
+    )
+
+    assert proposal.status_code == 200
+    action = proposal.json()
+    assert action["status"] == "proposed"
+    assert action["decision"]["allowed"] is True
+    assert action["decision"]["required_approval_level"] == "human"
+
+    blocked = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+    assert blocked.status_code == 200
+    assert blocked.json()["output"] is None
+    assert blocked.json()["action"]["status"] == "proposed"
+
+    approved = client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    dry_run = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control", "dry_run": True})
+    assert dry_run.status_code == 200
+    assert dry_run.json()["output"]["dry_run"] is True
+    assert dry_run.json()["output"]["step_count"] == 2
+    assert client.get(f"/v1/actions/{action['action_id']}").json()["status"] == "approved"
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["title"] == "Workflow done"
+    assert len(body["output"]["steps"]) == 2
+    assert captured["url"] == "https://example.com/form"
+    assert captured["payload"]["steps"][0]["action"] == "type"
+
+    audit = client.get("/v1/audit/req-browser-workflow").json()["records"]
+    event_types = [record["event_type"] for record in audit]
+    assert "action_proposed" in event_types
+    assert "action_executed" in event_types
+
+
+def test_browser_workflow_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
+    def fake_workflow(self, url, payload):
+        from org_control.browser import BrowserExecutionError
+
+        raise BrowserExecutionError("worker rejected workflow")
+
+    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
+    app = create_app(_settings(tmp_path, human_approval_token="human-token"))
+    client = TestClient(app)
+
+    action = client.post(
+        "/v1/actions/propose",
+        json={
+            "request_id": "req-browser-workflow-failure",
+            "action_type": "browser_workflow",
+            "target": "https://example.com/form",
+            "description": "Fill and submit a form.",
+            "risk": "medium",
+            "payload": {"steps": [{"action": "type", "selector": "#name", "text": "hello"}]},
+        },
+    ).json()
+
+    client.post(
+        f"/v1/actions/{action['action_id']}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+
+    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    assert executed.status_code == 200
+    body = executed.json()
+    assert body["action"]["status"] == "failed"
+    assert body["output"]["error"] == "worker rejected workflow"
+
+    audit = client.get("/v1/audit/req-browser-workflow-failure").json()["records"]
+    assert "action_failed" in [record["event_type"] for record in audit]
+
+
 def test_browser_write_blocks_unsafe_targets_and_invalid_payloads(tmp_path):
     app = create_app(_settings(tmp_path))
     client = TestClient(app)
@@ -619,6 +756,81 @@ def test_browser_write_blocks_unsafe_targets_and_invalid_payloads(tmp_path):
         )
         assert proposal.status_code == 200
         assert proposal.json()["status"] == "blocked"
+
+
+def test_browser_write_blocks_secret_shaped_text(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+    fake_token_text = "1234567890" + ":" + ("A" * 35)
+
+    proposal = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_write",
+            "target": "https://example.com/form",
+            "description": "Attempt to type secret-shaped text.",
+            "risk": "medium",
+            "payload": {
+                "action": "type",
+                "selector": "#token",
+                "text": fake_token_text,
+            },
+        },
+    )
+
+    assert proposal.status_code == 200
+    assert proposal.json()["status"] == "blocked"
+    assert "secret-shaped" in proposal.json()["decision"]["reason"]
+
+
+def test_browser_workflow_blocks_unsafe_targets_invalid_steps_and_secret_text(tmp_path):
+    app = create_app(_settings(tmp_path))
+    client = TestClient(app)
+    fake_token_text = "1234567890" + ":" + ("A" * 35)
+
+    unsafe = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_workflow",
+            "target": "http://127.0.0.1:8000/ready",
+            "description": "Attempt a workflow on a blocked target.",
+            "risk": "medium",
+            "payload": {"steps": [{"action": "click", "selector": "#go"}]},
+        },
+    )
+    assert unsafe.status_code == 200
+    assert unsafe.json()["status"] == "blocked"
+
+    invalid = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_workflow",
+            "target": "https://example.com/form",
+            "description": "Attempt a workflow with invalid steps.",
+            "risk": "medium",
+            "payload": {"steps": [{"action": "click", "selector": "#go"} for _ in range(9)]},
+        },
+    )
+    assert invalid.status_code == 200
+    assert invalid.json()["status"] == "blocked"
+
+    secret_text = client.post(
+        "/v1/actions/propose",
+        json={
+            "action_type": "browser_workflow",
+            "target": "https://example.com/form",
+            "description": "Attempt to type secret-shaped text.",
+            "risk": "medium",
+            "payload": {
+                "steps": [
+                    {"action": "type", "selector": "#token", "text": fake_token_text}
+                ]
+            },
+        },
+    )
+    assert secret_text.status_code == 200
+    assert secret_text.json()["status"] == "blocked"
+    assert "secret-shaped" in secret_text.json()["decision"]["reason"]
 
 
 def test_unknown_action_type_is_blocked(tmp_path):

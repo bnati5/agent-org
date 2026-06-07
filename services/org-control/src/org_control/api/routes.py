@@ -37,6 +37,7 @@ from org_control.models import (
     BrowserExtractResponse,
     BrowserReadRequest,
     BrowserReadResponse,
+    BrowserWorkflowRequest,
     DailyAssistRequest,
     DailyAssistResponse,
     HealthResponse,
@@ -264,6 +265,26 @@ def create_router(
                     "selector": request.selector,
                     "text": request.text,
                     "value": request.value,
+                    "include_screenshot": request.include_screenshot,
+                },
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        return action
+
+    @router.post("/v1/browser/workflow", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
+    def browser_workflow(request: BrowserWorkflowRequest) -> ActionRecord:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="browser_workflow",
+                target=request.url,
+                description=f"Run supervised browser workflow with {len(request.steps)} steps from {request.source}.",
+                risk="medium",
+                payload={
+                    "steps": [step.model_dump(exclude_none=True) for step in request.steps],
                     "include_screenshot": request.include_screenshot,
                 },
             )

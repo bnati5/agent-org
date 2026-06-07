@@ -24,6 +24,8 @@ SAFE_DAILY_TEXT_LIMIT = 1800
 SAFE_DAILY_LIST_LIMIT = 5
 SAFE_MAINTENANCE_TEXT_LIMIT = 1200
 SAFE_MAINTENANCE_LIST_LIMIT = 5
+SAFE_WORKFLOW_TEXT_LIMIT = 1400
+SAFE_WORKFLOW_STEP_LIMIT = 8
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -391,6 +393,109 @@ def _handle_org_extract(args: str) -> str:
         return f"extract failed: {_safe_error(error)}"
 
 
+def _safe_workflow_steps(raw_steps: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_steps, list):
+        raise ValueError("workflow steps must be a JSON array")
+    if not raw_steps or len(raw_steps) > SAFE_WORKFLOW_STEP_LIMIT:
+        raise ValueError("workflow steps must contain 1 to 8 steps")
+    steps: list[dict[str, str]] = []
+    for index, raw_step in enumerate(raw_steps, start=1):
+        if not isinstance(raw_step, dict):
+            raise ValueError(f"workflow step {index} must be an object")
+        action = _bounded_safe_text(raw_step.get("action", ""), 24, single_line=True)
+        selector = _bounded_safe_text(raw_step.get("selector", ""), 512, single_line=True)
+        if action not in {"click", "type", "select", "submit"}:
+            raise ValueError(f"workflow step {index} has unsupported action")
+        if not selector:
+            raise ValueError(f"workflow step {index} requires selector")
+        step = {"action": action, "selector": selector}
+        text = _bounded_safe_text(raw_step.get("text", ""), 2000)
+        value = _bounded_safe_text(raw_step.get("value", ""), 512, single_line=True)
+        note = _bounded_safe_text(raw_step.get("note", ""), 240, single_line=True)
+        if text:
+            step["text"] = text
+        if value:
+            step["value"] = value
+        if note:
+            step["note"] = note
+        steps.append(step)
+    return steps
+
+
+def _safe_workflow_action(action: dict[str, Any]) -> dict[str, Any]:
+    raw_steps = (action.get("payload") or {}).get("steps") if isinstance(action.get("payload"), dict) else []
+    try:
+        safe_steps = _safe_workflow_steps(raw_steps)
+    except ValueError:
+        safe_steps = []
+    decision = action.get("decision") if isinstance(action.get("decision"), dict) else {}
+    return {
+        "action_id": _bounded_safe_text(action.get("action_id", ""), 64, single_line=True),
+        "request_id": _bounded_safe_text(action.get("request_id", ""), 64, single_line=True),
+        "status": _bounded_safe_text(action.get("status", ""), 32, single_line=True),
+        "target": _bounded_safe_text(action.get("target", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+        "action_type": _bounded_safe_text(action.get("action_type", ""), 80, single_line=True),
+        "steps": safe_steps,
+        "decision": {
+            "allowed": bool(decision.get("allowed", False)),
+            "reason": _bounded_safe_text(decision.get("reason", ""), SAFE_ERROR_LIMIT, single_line=True),
+            "required_approval_level": _bounded_safe_text(
+                decision.get("required_approval_level", ""), 64, single_line=True
+            )
+            or None,
+        },
+    }
+
+
+def _workflow_via_org_control(url: str, steps: list[dict[str, str]]) -> dict[str, Any]:
+    clean_url = url.strip()
+    if not clean_url:
+        raise ValueError("usage: /org workflow <url> <json_steps>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/browser/workflow",
+        payload={
+            "url": clean_url,
+            "steps": steps,
+            "department": "browser",
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+            "include_screenshot": False,
+        },
+    )
+    return _safe_workflow_action(data)
+
+
+def _format_workflow_proposal(data: dict[str, Any]) -> str:
+    decision = data.get("decision") if isinstance(data.get("decision"), dict) else {}
+    if data.get("status") == "blocked" or not decision.get("allowed", False):
+        return f"workflow blocked: {decision.get('reason', 'unknown')}"
+    action_id = str(data.get("action_id", ""))
+    short_id = action_id[:8]
+    steps = data.get("steps") if isinstance(data.get("steps"), list) else []
+    lines = [
+        f"proposed [{short_id}] browser_workflow {data.get('target', '')}",
+        f"steps: {len(steps)}",
+        f"status: {data.get('status', 'unknown')}",
+        f"use /org approve {action_id}",
+        f"then /org execute {action_id}",
+    ]
+    return "\n".join(lines).strip()
+
+
+def _handle_org_workflow(args: str) -> str:
+    try:
+        parts = args.strip().split(None, 1)
+        if len(parts) != 2:
+            return "usage: /org workflow <url> <json_steps>"
+        url, raw_steps = parts
+        steps = _safe_workflow_steps(json.loads(raw_steps))
+        return _format_workflow_proposal(_workflow_via_org_control(url, steps))
+    except json.JSONDecodeError:
+        return "workflow failed: steps must be valid JSON"
+    except Exception as error:
+        return f"workflow failed: {_safe_error(error)}"
+
+
 def _safe_search_response(data: dict[str, Any]) -> dict[str, Any]:
     safe_results = []
     raw_results = data.get("results") if isinstance(data.get("results"), list) else []
@@ -698,6 +803,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_browse(stripped[len("browse"):].strip())
         if stripped.lower() == "extract" or stripped.lower().startswith("extract "):
             return _handle_org_extract(stripped[len("extract"):].strip())
+        if stripped.lower() == "workflow" or stripped.lower().startswith("workflow "):
+            return _handle_org_workflow(stripped[len("workflow"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
@@ -712,6 +819,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_actions_command("")
         if stripped.lower().startswith("approve "):
             return _handle_approve_command(stripped[len("approve "):].strip())
+        if stripped.lower().startswith("execute "):
+            return _handle_execute_command(stripped[len("execute "):].strip())
         if stripped.lower().startswith("deny "):
             return _handle_deny_command(stripped[len("deny "):].strip())
         return _format_response(_post_org_request(raw_args))
@@ -803,6 +912,12 @@ def _handle_approve_command(raw_args: str) -> str:
             text = str(output.get("text", ""))
             return f"executed: {title}\n{text}"
         short_id = str(action.get("action_id", ""))[:8]
+        if action_type == "browser_workflow":
+            return (
+                f"approved [{short_id}] {action_type} {target}\n"
+                f"status: {action.get('status')}\n"
+                f"use /org execute {action_id} to run this approved workflow"
+            )
         return (
             f"approved [{short_id}] {action_type} {target}\n"
             f"status: {action.get('status')}\n"
@@ -810,6 +925,87 @@ def _handle_approve_command(raw_args: str) -> str:
         )
     except Exception as error:
         return f"approve failed: {_safe_error(error)}"
+
+
+def _safe_execute_output(output: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(output, dict):
+        return None
+    steps = []
+    raw_steps = output.get("steps") if isinstance(output.get("steps"), list) else []
+    for raw_step in raw_steps[:SAFE_WORKFLOW_STEP_LIMIT]:
+        if not isinstance(raw_step, dict):
+            continue
+        steps.append(
+            {
+                "index": int(raw_step.get("index", len(steps) + 1) or len(steps) + 1),
+                "action": _bounded_safe_text(raw_step.get("action", ""), 24, single_line=True),
+                "selector": _bounded_safe_text(raw_step.get("selector", ""), 512, single_line=True),
+                "status": _bounded_safe_text(raw_step.get("status", ""), 80, single_line=True),
+                "title": _bounded_safe_text(raw_step.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+                "final_url": _bounded_safe_text(raw_step.get("final_url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+            }
+        )
+    return {
+        "title": _bounded_safe_text(output.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+        "final_url": _bounded_safe_text(output.get("final_url") or output.get("url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+        "text": _bounded_safe_text(output.get("text", ""), SAFE_WORKFLOW_TEXT_LIMIT),
+        "error": _bounded_safe_text(output.get("error", ""), SAFE_ERROR_LIMIT, single_line=True),
+        "steps": steps,
+    }
+
+
+def _format_execute_response(data: dict[str, Any]) -> str:
+    action = data.get("action") if isinstance(data.get("action"), dict) else {}
+    output = _safe_execute_output(data.get("output") if isinstance(data.get("output"), dict) else None)
+    action_id = str(action.get("action_id", ""))
+    action_type = str(action.get("action_type", ""))
+    status = str(action.get("status", ""))
+    decision = action.get("decision") if isinstance(action.get("decision"), dict) else {}
+    if output is None:
+        reason = _bounded_safe_text(decision.get("reason", "execution did not return output"), SAFE_ERROR_LIMIT, single_line=True)
+        return f"execute blocked [{action_id[:8]}] {action_type}\nstatus: {status or 'unknown'}\nreason: {reason}"
+    if output.get("error"):
+        return f"execute failed [{action_id[:8]}] {action_type}\n{output['error']}"
+    lines = [
+        f"executed [{action_id[:8]}] {action_type}",
+        f"status: {status}",
+    ]
+    if output.get("title"):
+        lines.append(f"title: {output['title']}")
+    if output.get("final_url"):
+        lines.append(f"final_url: {output['final_url']}")
+    steps = output.get("steps") if isinstance(output.get("steps"), list) else []
+    if steps:
+        lines.append("steps:")
+        for step in steps:
+            lines.append(
+                f"- {step.get('index')}. {step.get('action')} {step.get('selector')} {step.get('status')}".strip()
+            )
+    if output.get("text"):
+        lines.append("")
+        lines.append(str(output["text"]))
+    return "\n".join(lines).strip()
+
+
+def _handle_execute_command(raw_args: str) -> str:
+    try:
+        action_id, resolve_error = _resolve_action_id(raw_args)
+        if not action_id:
+            if resolve_error == "missing":
+                return "usage: /org execute <action_id>"
+            if resolve_error == "ambiguous":
+                return "action ID prefix matched more than one action; use the full UUID from /org actions"
+            if resolve_error == "not_found":
+                return "action ID prefix was not found; run /org actions and copy the ID again"
+            return "usage: /org execute <action_id>"
+        result = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/actions/{action_id}/execute",
+            payload={"actor": "hermes"},
+        )
+        return _format_execute_response(result)
+    except Exception as error:
+        return f"execute failed: {_safe_error(error)}"
 
 
 def _handle_deny_command(raw_args: str) -> str:
@@ -883,6 +1079,18 @@ def _handle_agentorg_extract(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_workflow(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        steps = _safe_workflow_steps(params.get("steps"))
+        return json.dumps(
+            {"success": True, "response": _workflow_via_org_control(str(params.get("url", "")), steps)},
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _handle_agentorg_assist(params: dict[str, Any], **kwargs):
     del kwargs
     try:
@@ -935,6 +1143,7 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
         "agentorg_browse",
         "agentorg_search",
         "agentorg_extract",
+        "agentorg_workflow",
         "agentorg_assist",
         "agentorg_maintenance",
     }:
@@ -1038,6 +1247,42 @@ def register(ctx):
         handler=_handle_agentorg_extract,
         description="Extract public web page markdown through org-control.",
     )
+    workflow_schema = {
+        "name": "agentorg_workflow",
+        "description": "Propose a supervised browser workflow through the local org-control API.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "The public URL where the workflow starts.",
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "enum": ["click", "type", "select", "submit"]},
+                            "selector": {"type": "string"},
+                            "text": {"type": "string"},
+                            "value": {"type": "string"},
+                            "note": {"type": "string"},
+                        },
+                        "required": ["action", "selector"],
+                    },
+                    "description": "One to eight bounded workflow steps.",
+                },
+            },
+            "required": ["url", "steps"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_workflow",
+        toolset="agent-org-control",
+        schema=workflow_schema,
+        handler=_handle_agentorg_workflow,
+        description="Propose a supervised browser workflow through org-control.",
+    )
     assist_schema = {
         "name": "agentorg_assist",
         "description": "Summarize pasted text or public URLs and draft a reply through org-control.",
@@ -1097,8 +1342,8 @@ def register(ctx):
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, extract <url>, search <query>, assist <task>, maintenance, propose <type> <target> <desc>, "
-            "remember <fact>, memories, actions, approve <id>, deny <id>."
+            "Send a request through org-control. Subcommands: browse <url>, extract <url>, workflow <url> <json_steps>, search <query>, assist <task>, "
+            "maintenance, propose <type> <target> <desc>, remember <fact>, memories, actions, approve <id>, execute <id>, deny <id>."
         ),
     )
     ctx.register_command(
@@ -1109,7 +1354,12 @@ def register(ctx):
     ctx.register_command(
         "approve",
         handler=_handle_approve_command,
-        description="Approve a proposed action by ID. Executes immediately if it is a browser_read action.",
+        description="Approve a proposed action by ID. Workflow actions still require /org execute.",
+    )
+    ctx.register_command(
+        "execute",
+        handler=_handle_execute_command,
+        description="Execute an approved action by ID.",
     )
     ctx.register_command(
         "deny",
