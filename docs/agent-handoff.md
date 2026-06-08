@@ -5,9 +5,10 @@ This repo is designed so Codex, Claude Code, and future agents can continue work
 ## Start Here
 
 1. Read `AGENTS.md`.
-2. Check the active branch and PR.
-3. Read the PR handoff section before changing code.
-4. Run the cheapest relevant verification first.
+2. Read `docs/component-excellence.md` to pick the next action for the component you are improving, then record findings there and in `docs/research-notes.md`.
+3. Check the active branch and PR.
+4. Read the PR handoff section before changing code.
+5. Run the cheapest relevant verification first.
 
 ```powershell
 cd C:\Projects\agent-org

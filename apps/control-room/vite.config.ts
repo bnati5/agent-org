@@ -14,6 +14,7 @@ function isAllowedApiPath(rawPath = "") {
   return (
     pathname === "/api/health" ||
     pathname === "/api/models" ||
+    pathname === "/api/models/evaluate" ||
     pathname === "/api/actions" ||
     pathname === "/api/actions/propose" ||
     pathname === "/api/browser/read" ||
@@ -35,6 +36,9 @@ function rewriteApiPath(rawPath: string) {
   const { pathname, query } = splitPathAndQuery(rawPath);
   if (pathname === "/api/health") {
     return `/health${query}`;
+  }
+  if (pathname === "/api/models/evaluate") {
+    return `/v1/models/evaluate${query}`;
   }
   if (pathname === "/api/models") {
     return `/v1/models${query}`;

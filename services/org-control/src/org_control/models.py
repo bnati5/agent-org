@@ -451,6 +451,72 @@ class MaintenanceLatestResponse(BaseModel):
     report: MaintenanceReportResponse | None = None
 
 
+class ModelEvalCheckResult(BaseModel):
+    name: str
+    passed: bool
+    detail: str = Field(default="", max_length=240)
+
+
+class ModelEvalTaskResult(BaseModel):
+    task_id: str
+    model: str
+    latency_ms: int = Field(default=0, ge=0)
+    output_chars: int = Field(default=0, ge=0)
+    check_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    checks: list[ModelEvalCheckResult] = Field(default_factory=list)
+    error: str = Field(default="", max_length=400)
+
+
+class ModelEvalRanking(BaseModel):
+    model: str
+    rank: int = Field(ge=1)
+    win_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    check_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    avg_latency_ms: int = Field(default=0, ge=0)
+    score: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class ModelEvalRoleResult(BaseModel):
+    role: str
+    candidates: list[str] = Field(default_factory=list)
+    rankings: list[ModelEvalRanking] = Field(default_factory=list)
+    task_results: list[ModelEvalTaskResult] = Field(default_factory=list)
+    comparisons: int = Field(default=0, ge=0)
+
+
+class ModelEvalRoutingProposal(BaseModel):
+    role: str
+    current_model: str
+    recommended_model: str
+    win_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    check_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    rationale: str = Field(default="", max_length=400)
+
+
+class ModelEvalRequest(BaseModel):
+    roles: list[str] = Field(default_factory=list, max_length=12)
+    candidates: list[str] = Field(default_factory=list, max_length=8)
+    judge_model: str | None = Field(default=None, max_length=128)
+    samples_per_task: int = Field(default=1, ge=1, le=3)
+    validate_judge: bool = False
+    department: str = Field(default="model_lab", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+
+class ModelEvalResponse(BaseModel):
+    request_id: str
+    action_id: str
+    created_at: datetime
+    mode: str = "stub"
+    judge_model: str = ""
+    judge_agreement: float | None = None
+    candidates: list[str] = Field(default_factory=list)
+    roles: list[ModelEvalRoleResult] = Field(default_factory=list)
+    proposed_routing: list[ModelEvalRoutingProposal] = Field(default_factory=list)
+    judge_caveat: str = ""
+    truncated: bool = False
+
+
 ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
 ActionRisk = Literal["low", "medium", "high"]
 

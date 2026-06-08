@@ -41,8 +41,9 @@ To add a capability: define the action type and its tier, add it to the proposal
 
 `docs/master-plan.md` is the north star: the mission, the capability-first operating principle, the org shape, and the ordered roadmap of slices. Any agent, or the system itself, should read it, pick the next unstarted slice, build it on a feature branch, and open a PR with verification evidence.
 
-- Current foundation: web search, public browser read, web scrape, supervised browser write, shared memory, task-aware model routing, Opportunity Scout, Daily Assistant, and Nightly Maintenance with bounded reports.
+- Current foundation: web search, public browser read, web scrape, supervised browser write, shared memory, task-aware model routing, a measured model evaluation harness, Opportunity Scout, Daily Assistant, and Nightly Maintenance with bounded reports.
 - Build the next slice in `docs/master-plan.md` rather than re-deriving direction. Reuse the department pattern documented there (specialized workers, a bounded `graph/pool.run_parallel` fan-out, a tiered action type with a test per decision, an executor, an `org-control` route, and a Control Room surface).
+- To make a component the best it can be, follow `docs/component-excellence.md`. It is the living per-component plan and continuation contract for the nightly R&D task, the dev branch, and external tools. Measure on the real machine, compare challengers, change only on a strict measured improvement, document the finding in `docs/research-notes.md`, and update the scoreboard. Decisions about local models live in `docs/model-strategy.md`.
 - A new UI-reachable endpoint must be added to both `apps/control-room/nginx.conf` and `apps/control-room/vite.config.ts`. Both hold the proxy allowlist and the `/api` to `/v1` rewrite, so a missing entry returns 404.
 
 ## Phase boundary
