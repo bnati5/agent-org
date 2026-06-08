@@ -151,10 +151,11 @@ services:
     environment:
       OLLAMA_API_BASE: ${OLLAMA_API_BASE:-http://host.docker.internal:11434}
       LITELLM_DEFAULT_MODEL: ${LITELLM_DEFAULT_MODEL:-ollama_chat/qwen3:8b}
-      LITELLM_REASON_MODEL: ${LITELLM_REASON_MODEL:-ollama_chat/deepseek-r1:8b}
-      LITELLM_CODE_MODEL: ${LITELLM_CODE_MODEL:-ollama_chat/qwen2.5-coder:7b}
+      LITELLM_REASON_MODEL: ${LITELLM_REASON_MODEL:-ollama_chat/qwen3:8b}
+      LITELLM_CODE_MODEL: ${LITELLM_CODE_MODEL:-ollama_chat/qwen3:8b}
       LITELLM_UNCENSORED_MODEL: ${LITELLM_UNCENSORED_MODEL:-ollama_chat/dolphin3:8b}
-      LITELLM_FAST_ROUTER_MODEL: ${LITELLM_FAST_ROUTER_MODEL:-ollama_chat/gemma3:4b}
+      LITELLM_FAST_ROUTER_MODEL: ${LITELLM_FAST_ROUTER_MODEL:-ollama_chat/qwen3.5:2b}
+      LITELLM_CHALLENGER_MODEL: ${LITELLM_CHALLENGER_MODEL:-ollama_chat/qwen3.5:9b}
     command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
     volumes:
       - ./infra/litellm_config.yaml:/app/config.yaml:ro

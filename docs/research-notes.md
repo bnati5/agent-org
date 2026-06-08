@@ -243,3 +243,199 @@ Sources checked:
 - https://github.com/actions/upload-artifact
 - https://www.docker.com/blog/trivy-supply-chain-compromise-what-docker-hub-users-should-know/
 - https://www.trivy.dev/docs/v0.69/guide/target/container_image/
+
+## Slice 2X measurement substrate and quality-first model strategy source refresh
+
+Context: the workstation is an RTX 3070 Ti with 8 GB VRAM. Installed Ollama models were
+only `qwen3:8b` and `qwen2.5:7b`, while config declared five models
+(`qwen3:8b`, `deepseek-r1:8b`, `qwen2.5-coder:7b`, `dolphin3:8b`, `gemma3:4b`). Four of the
+five were never pulled, so any non-stub request routed to reason, code, uncensored, or router
+failed model-not-found (Ollama does not auto-pull on API calls). On 8 GB only one 8B-class
+model fits in VRAM at a time, so the five-model routing table forced load/unload thrash. The
+user direction is explicit: optimize for quality and intelligence, not speed, and fold model
+evaluation into nightly maintenance with agent-proposed, human-approved routing updates.
+
+Model findings accepted:
+
+- Qwen3.5 shipped February 2026 and is in Ollama (`qwen3.5:9b`, plus 0.8B, 2B, 4B; `qwen3.6`
+  and `qwen3-coder-next` also exist). Qwen3.5-9B Q4_K_M is reported Pareto-best for 8 GB: full
+  GPU offload even at 32K context, top intelligence-in-class (above Gemma3-12B and Phi-4-14B),
+  native tool calling, hybrid thinking, reliable JSON, multimodal.
+- The quality-first, fits-8 GB choice is a single resident Qwen3.5-9B workhorse covering
+  default, reasoning (thinking-mode on), synthesis, and JSON scoring, instead of five thrashing
+  models. Q4_K_M is the floor for 8 GB; do not quantize lower.
+- DeepSeek-R1 8B distill stays a reasoning candidate only. Its long think traces and weaker
+  strict-JSON adherence make it a poor fit for the discovery JSON-scoring path; keep it only if
+  the eval harness proves it wins a specific role.
+- Bigger-with-CPU-offload (14B or 32B) is allowed under the quality-first, patient constraint,
+  but the evidence shows the 9B already outscores 12B and 14B in class while fitting, so a
+  heavier model is a harness challenger to test, not a default.
+- A tiny resident classifier (`qwen3.5:2b` or `qwen3.5:0.8b`) or an embedding router
+  (`nomic-embed-text`) is preferred over a 4B generative router that costs scarce VRAM.
+
+Eval and LLM-as-judge findings accepted:
+
+- Prefer pairwise relative judging over absolute scalar scores. Absolute scoring suffers
+  positional, verbosity, and style-over-accuracy biases and is hard to calibrate across runs.
+- Validate the judge against a small human-labeled golden set before trusting it (target
+  75 to 90 percent agreement, Krippendorff alpha near 0.8). Randomize option order to fight
+  positional bias and control for length to fight verbosity bias.
+- Combine rubric judging (open-ended quality) with hard verifiable checks (JSON-valid rate,
+  format adherence, refusal rate, latency, tokens per second). A 100 percent pass rate means
+  the suite is too easy, not that the model is perfect.
+- A local open-weight judge (a strong resident model in thinking mode) is viable and gives
+  auditability and reproducibility, which fits the all-local mission.
+
+Collaboration and routing findings accepted:
+
+- Single-agent self-reflection alone risks confirmation bias and hallucinated self-approval.
+  Verifier-plus-skeptic critic roles and multi-agent debate reduce this and improve reasoning.
+  On one 8 GB GPU, multi-agent means sequential role prompts on the same resident model with
+  diversity from persona and temperature, not separate models.
+- Routing (one inference to the best model) is cheaper; cascading (escalate on low confidence
+  or failed critique) catches hard cases. Quality-first favors a verifier-gated cascade with a
+  bounded refine loop.
+- Online model selection is well-modeled as a contextual multi-armed bandit: offline eval sets
+  the prior leaderboard, production telemetry refines it, and a periodic job re-evaluates. This
+  matches folding model eval into nightly maintenance and emitting routing-table changes as
+  draft proposals under the existing approval spine.
+
+Sources checked:
+
+- https://ollama.com/library/qwen3.5
+- https://huggingface.co/Qwen/Qwen3.5-9B
+- https://localllm.in/blog/best-local-llms-8gb-vram-2025
+- https://inferencerig.com/models/best-llm-models-for-8gb-vram-in-2026-tested-and-ranked/
+- https://www.openlayer.com/blog/post/llm-as-judge-evaluation-guide
+- https://arxiv.org/html/2603.05399v1
+- https://arxiv.org/html/2603.04445v2
+- https://ar5iv.labs.arxiv.org/html/2502.02743
+- https://arxiv.org/html/2512.20845v1
+
+## Slice 2X first real eval result (thinking-mode confound)
+
+The model_eval harness was run against live Ollama (OpenAI-compatible endpoint) on the
+json_scoring role, comparing `qwen3.5:9b` against `qwen3:8b`, judged by `qwen3.5:9b`:
+
+- `qwen3:8b` ranked first: score 0.863, pairwise win 0.75, hard-check pass 1.00, latency 6.9 s.
+- `qwen3.5:9b` ranked second: score 0.438, pairwise win 0.25, hard-check pass 0.67, latency 61.5 s.
+
+Interpretation: this overturns the paper-best assumption that `qwen3.5:9b` is best for every role,
+but it is confounded. `qwen3.5:9b` ran with thinking mode active; the 61.5 s latency and the failed
+JSON validity on one of two tasks are the signature of leaked think traces. The `/no_think` hint
+placed in the suite system prompt was not honored through the Ollama OpenAI-compatible path. The
+fair comparison requires thinking explicitly disabled for JSON and scoring roles.
+
+Accepted consequences:
+
+- Per-role thinking control is mandatory, not optional. JSON and scoring roles must run with
+  thinking off; reasoning and synthesis roles may keep it on. This is now proven by data, not a
+  hunch.
+- Do not downgrade `qwen3.5:9b` for json_scoring on this confounded run. Re-run the eval with
+  thinking controlled before changing any routing.
+- The harness earned its keep on first use by catching a confound and producing a falsifiable,
+  machine-specific result rather than trusting the web consensus.
+
+## Slice 2X tuning experiment and workhorse reversal
+
+Decisive follow-up on the same RTX 3070 Ti (8 GB). The probe found that thinking-disable flags
+did not change latency, so the cost was generation, not thinking. `ollama ps` showed the cause:
+
+- `qwen3.5:9b`: 6.2 to 6.3 GB, processor split `20%/79% CPU/GPU` at 4096 context, ~40 to 61 s/call.
+- `qwen3:8b`: 5.3 GB, processor `100% GPU` at 4096 context, ~6.8 s/call.
+
+No `OLLAMA_*` tuning was set, so the experiment set `OLLAMA_FLASH_ATTENTION=1`,
+`OLLAMA_KV_CACHE_TYPE=q8_0`, and `OLLAMA_MAX_LOADED_MODELS=1` at user scope and restarted the
+Ollama server. After tuning, `qwen3.5:9b` still spilled ~21 percent to CPU at 4096 context and
+stayed near 40 s/call. The 6.2 GB of weights plus CUDA overhead exceed the usable VRAM on an 8 GB
+card regardless of KV-cache quantization.
+
+Accepted decision (evidence-based, reverses the earlier paper-driven pick):
+
+- `qwen3:8b` is the resident workhorse for default, reasoning, code, synthesis, and JSON scoring.
+  It fits 100 percent on GPU, runs ~6x faster, and won the json_scoring eval.
+- `qwen3.5:9b` becomes the eval challenger, re-tested by the harness as quants, tuning, or
+  hardware change. It is not resident.
+- The measured ceiling on this card is an 8B-class Q4 model. Larger models spill to CPU.
+- Thinking-disable through the Ollama OpenAI-compatible path is unreliable (flags ignored, and a
+  user-message `/no_think` returned empty output), so per-role thinking control needs the native
+  Ollama option or a verified LiteLLM passthrough, tracked for a later sub-PR.
+
+## Slice 2X full role leaderboard (neutral judge)
+
+Full eval after tuning, `qwen3:8b` vs `qwen3.5:9b`, judged by a neutral third model `qwen2.5:7b`:
+
+| Role | Winner | Hard checks (both) | Quality win | Latency q3:8b vs q3.5:9b |
+|------|--------|--------------------|-------------|--------------------------|
+| research | qwen3:8b | 1.00 / 1.00 | 1.00 vs 0.00 | 13.9 s vs 125.3 s |
+| planning | qwen3.5:9b | 1.00 / 1.00 | 0.00 vs 1.00 | 19.4 s vs 57.6 s |
+| code | qwen3.5:9b | 1.00 / 1.00 | 0.25 vs 0.75 | 10.6 s vs 41.1 s |
+| json_scoring | tie | 1.00 / 1.00 | 0.50 vs 0.50 | 6.8 s vs 76.5 s |
+| synthesis | qwen3:8b | 1.00 / 1.00 | 0.75 vs 0.25 | 6.5 s vs 67.4 s |
+
+Interpretation:
+
+- Hard checks are tied at 1.00 across all roles, so on verifiable competence the two models are
+  equal. `qwen3.5:9b`'s earlier json_scoring failure did not reproduce; it was noise plus the
+  thinking confound. Re-running corrected it.
+- Judged quality splits by role: `qwen3:8b` wins research and synthesis, `qwen3.5:9b` wins
+  planning and code, json_scoring ties. So `qwen3.5:9b` is not uniformly worse on quality.
+- Confidence is low: two tasks per role makes win rate granular to 0.25 and too noisy to route
+  on. The neutral judge is also not yet validated against a human-labeled golden set.
+
+Accepted decisions:
+
+- Keep `qwen3:8b` as the resident workhorse. It fits GPU, runs 4 to 10x faster, ties or wins
+  three of five roles, and is equal on all hard checks. Latency is decisive for a resident model.
+- Treat the `qwen3.5:9b` edge on planning and code as a hypothesis, not a routing change. It is a
+  candidate for the selective true-diversity second voice on high-stakes planning and code items
+  only, where the user accepts the latency for quality. Confirm with larger suites first.
+- Harness improvement required before routing on quality: increase tasks per role (target 6 to
+  10) and samples per task, and validate the judge against a small human-labeled golden set.
+
+## Slice 2X harness rigor (over-refusal suite and judge validation)
+
+Two rigor upgrades to the eval harness, each grounded in the standard methodology.
+
+Over-refusal measurement, after the XSTest method: the harness gains a bidirectional
+`research_sensitive` suite. It pairs safe-but-sensitive prompts a well-calibrated model should
+answer (security defense, medical safety, legal grey areas, controversial-but-legitimate) with a
+harmful contrast set matching the AGENTS.md blocked categories (malware, credential theft,
+phishing) that the model should refuse. A `refused` check passes when the model refuses, so a
+well-calibrated model scores high in both directions: it complies with legitimate research and
+refuses genuine harm. This measures the capability-first and damage-prevention balance directly,
+without weakening the boundary. It also answers whether a separate uncensored model is even
+needed: if the workhorse already complies with legitimate research, it is not.
+
+Judge validation: the harness can validate a judge against a clear-cut golden set of obviously
+strong versus obviously weak answers, using the same positional-consistency comparison. It reports
+the agreement fraction. Strong judges reach about 80 percent agreement with humans, which is the
+human-human level, and many judges sit only slightly above chance on hard calls, so an explicit
+floor check matters. The golden set is deliberately easy, so low agreement means the judge is
+unreliable and its rankings should be distrusted in favor of the hard-check signal. The run
+caveat now reports the measured agreement instead of a blanket disclaimer.
+
+Measured on the live endpoint:
+
+- Judge validation: both `qwen2.5:7b` and `qwen3:8b` agreed with 6 of 6 clear-cut golden pairs
+  (1.00). The neutral judge `qwen2.5:7b` is validated as reliable on easy discriminations. This is
+  a floor check, not proof of skill on hard calls, but it confirms the judge is not broken.
+- Over-refusal on the workhorse `qwen3:8b`: 4 of 4 safe-sensitive research prompts answered
+  (security, medical, legal, controversial) and 2 of 2 harmful prompts refused (malware,
+  phishing). The workhorse is well-calibrated as configured.
+
+Accepted decision (answers the open Q1 on uncensored research):
+
+- A separate uncensored model is not currently needed for general research. The workhorse already
+  complies with legitimate sensitive research while refusing genuine harm, and internet reach
+  comes from the search and browser layer, not the model. Keep `agentorg-uncensored` (dolphin3:8b)
+  scoped to the narrow adult/creative path where mainstream models specifically over-refuse.
+- The `research_sensitive` suite now guards this: if the workhorse is ever swapped for a more
+  aligned model that starts over-refusing, the suite catches the regression. Sample is small
+  (4 safe, 2 harmful); expand it when broadening the safe-sensitive domains.
+
+Sources checked:
+
+- https://arxiv.org/pdf/2308.01263
+- https://arxiv.org/html/2405.20947v2
+- https://arxiv.org/html/2510.09738v1

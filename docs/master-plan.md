@@ -74,11 +74,25 @@ table. Every capability is an action type behind the ledger, never a free-form c
    proposals, one-context bounded browser steps, Control Room workflow building, and Hermes
    `/org workflow` plus `/org execute`. Persistent profiles and unattended account templates
    are intentionally deferred. See `docs/phase2d-browser-workflows.md`.
-6. NEXT Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
+6. NEXT Slice 2X: Measured model selection and collaboration upgrade. Make model choice a
+   science instead of a static guess. Add a role-based eval harness (pairwise relative judging
+   plus hard checks such as JSON-valid rate, format adherence, refusal rate, latency) as a typed
+   `model_eval` action, per-call quality and latency telemetry beside the audit spine, and a
+   nightly-maintenance evaluation pass that proposes routing-table changes as draft proposals
+   under the existing approval spine. Upgrade collaboration on the generic supervisor path with
+   typed worker contracts (a blackboard case file) and a verifier-plus-skeptic critic pass with
+   one bounded refine loop. The model set is chosen by measurement: the harness showed the
+   paper-best `qwen3.5:9b` spills to CPU on the 8 GB card, so `qwen3:8b` is the resident workhorse
+   and `qwen3.5:9b` is the eval challenger. See `docs/model-strategy.md`. Rationale: you cannot
+   pick the best model for a capability you cannot measure, so this substrate comes before the
+   high-risk 2E lab. The per-component plan and continuation contract for making every part of the
+   org the best it can be lives in `docs/component-excellence.md`; the nightly R&D task and
+   external tools follow it.
+7. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
    into ignored quarantine, run read-only scanners in a network-isolated hardened worker, gate
    a developer patch at `step_up`. Scan-only first, patch-and-promote second. Never execute
    cloned code in `org-control`. Roadmap-flagged high risk; do not rush.
-7. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
+8. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
    paper-trading is allowed; real money movement stays `step_up`.
 
 ## How to add a department (the repeatable pattern)

@@ -49,6 +49,8 @@ from org_control.models import (
     MaintenanceLatestResponse,
     MaintenanceReportRequest,
     MaintenanceReportResponse,
+    ModelEvalRequest,
+    ModelEvalResponse,
     OpportunityScanRequest,
     OpportunityScanResponse,
     OrgRequest,
@@ -191,6 +193,45 @@ def create_router(
             ModelInfo(id=settings.uncensored_model),
             ModelInfo(id=settings.fast_router_model),
         ]
+
+    @router.post(
+        "/v1/models/evaluate",
+        response_model=ModelEvalResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def evaluate_models(request: ModelEvalRequest) -> ModelEvalResponse:
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="model_eval",
+                target="model_eval",
+                description=f"Run model evaluation suites from {request.source}.",
+                risk="low",
+                payload={
+                    "roles": request.roles,
+                    "candidates": request.candidates,
+                    "judge_model": request.judge_model,
+                    "samples_per_task": request.samples_per_task,
+                    "validate_judge": request.validate_judge,
+                },
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="model evaluation failed")
+        if "error" in result.output:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(result.output["error"]))
+        return ModelEvalResponse(
+            request_id=result.action.request_id,
+            action_id=result.action.action_id,
+            created_at=result.action.updated_at,
+            **result.output,
+        )
 
     @router.post("/v1/browser/read", response_model=BrowserReadResponse, dependencies=[Depends(require_gateway_token)])
     def browser_read(request: BrowserReadRequest) -> BrowserReadResponse:

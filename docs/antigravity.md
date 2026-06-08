@@ -66,6 +66,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-live-ops.ps
 - `AGENTS.md` is the authoritative cross-agent instruction file.
 - `GEMINI.md` points Antigravity and Gemini-based tools back to `AGENTS.md`.
 - `CLAUDE.md` points Claude Code back to `AGENTS.md`.
+- `docs/component-excellence.md` is the living per-component plan and continuation contract. To improve any component, read its row there, advance it on a feature branch, and record findings in `docs/component-excellence.md` and `docs/research-notes.md`.
+- `docs/model-strategy.md` holds the measured local-model decisions and the 8 GB VRAM ceiling.
 
 ## Context Exclusion Files
 

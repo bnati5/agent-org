@@ -55,6 +55,8 @@ class Settings:
     deep_research_worker_response_max_bytes: int = 256_000
     deep_research_max_loops: int = 2
     work_items_max: int = 50
+    eval_candidate_models: str = "agentorg-default,agentorg-challenger"
+    eval_judge_model: str = "agentorg-reason"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -113,4 +115,6 @@ def get_settings() -> Settings:
         deep_research_worker_response_max_bytes=_int_env("DEEP_RESEARCH_WORKER_RESPONSE_MAX_BYTES", 256_000),
         deep_research_max_loops=max(1, min(_int_env("DEEP_RESEARCH_MAX_LOOPS", 2), 4)),
         work_items_max=_int_env("WORK_ITEMS_MAX", 50),
+        eval_candidate_models=os.getenv("ORG_CONTROL_EVAL_CANDIDATES", "agentorg-default,agentorg-challenger"),
+        eval_judge_model=os.getenv("ORG_CONTROL_EVAL_JUDGE", "agentorg-reason"),
     )

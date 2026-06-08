@@ -13,6 +13,7 @@ from org_control.config import Settings
 from org_control.deep_research import DeepResearchExecutionError, DeepResearchExecutor
 from org_control.graph.daily import DailyAssistantError, DailyAssistantRunner
 from org_control.graph.discovery import DiscoveryError, DiscoveryRunner
+from org_control.graph.model_eval import ModelEvalError, ModelEvalRunner
 from org_control.llm import LLMClient
 from org_control.maintenance import sanitize_maintenance_report
 from org_control.models import (
@@ -43,6 +44,7 @@ ACTION_RISK = {
     "opportunity_scan": "low",
     "daily_assist": "low",
     "maintenance_report": "low",
+    "model_eval": "low",
     "account_create": "medium",
     "message_send": "medium",
 }
@@ -514,6 +516,41 @@ class ActionLedger:
                 try:
                     output = sanitize_maintenance_report(action.payload.get("report", {}))
                 except ValueError as error:
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": str(error)},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=str(error),
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "model_eval":
+            if request.dry_run:
+                output = {
+                    "dry_run": True,
+                    "executor": "model_eval",
+                    "candidates": action.payload.get("candidates", []),
+                    "roles": action.payload.get("roles", []),
+                }
+            else:
+                try:
+                    runner = ModelEvalRunner(self.settings, self.llm or LLMClient(self.settings))
+                    output = runner.run(
+                        roles=[str(role) for role in action.payload.get("roles", [])],
+                        candidates=[str(model) for model in action.payload.get("candidates", [])],
+                        judge_model=action.payload.get("judge_model"),
+                        samples_per_task=int(action.payload.get("samples_per_task", 1)),
+                        validate_judge=bool(action.payload.get("validate_judge", False)),
+                    )
+                except ModelEvalError as error:
                     failed_action = action.model_copy(
                         update={
                             "status": "failed",

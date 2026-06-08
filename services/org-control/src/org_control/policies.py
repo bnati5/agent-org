@@ -345,6 +345,12 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="maintenance report stores bounded redacted health output with no external writes",
         )
 
+    if request.action_type == "model_eval":
+        return PolicyDecision(
+            allowed=True,
+            reason="model evaluation runs internal read-only suites and performs no external writes",
+        )
+
     if request.action_type in {"account_create", "message_send"}:
         return PolicyDecision(
             allowed=True,
@@ -475,6 +481,9 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved maintenance report can be stored")
+
+    if action.action_type == "model_eval":
+        return PolicyDecision(allowed=True, reason="approved model evaluation can run internal read-only suites")
 
     return PolicyDecision(
         allowed=False,
