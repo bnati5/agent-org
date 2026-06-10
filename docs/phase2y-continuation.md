@@ -81,7 +81,7 @@ follow-up branch) with tests, full suite green, and an update to this file's sta
 Follow the repeatable department pattern in `docs/master-plan.md` and the no-em-dash,
 feature-branch, no-push-to-main rules in `AGENTS.md`.
 
-### P1. Control Room research panel (user-facing, small)
+### P1. Control Room research panel. STATUS: DONE 2026-06-10
 
 - Why: the Control Room is the chat-box-first surface of the org; research currently has no UI.
 - Where: `apps/control-room/src/main.tsx` (single-file app; reuse the Opportunity Scan panel
@@ -93,8 +93,12 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   support %, freshness badge), a collapsed "could not verify" list, and coverage notes.
 - Done means: `npm --prefix apps/control-room run build` passes; browser QA at
   `http://127.0.0.1:3000` shows a run round-tripping; no token in frontend code.
+- Completed: ResearchPanel in `apps/control-room/src/main.tsx` (types, runResearch via
+  `/api/research/run`, verified cards with honest Unknowns, could-not-verify list, coverage
+  notes). Build passes; browser QA on the vite dev server confirmed the panel renders, the
+  form binds, and a live `research_run` action appears in the Outcomes feed.
 
-### P2. Route research-shaped free-form requests to the research department (correctness)
+### P2. Route research-shaped free-form requests to the research department. STATUS: DONE 2026-06-10
 
 - Why: the original incident path still exists: a free-form Telegram/org request with research
   shape goes to `SupervisorRunner`'s bare research_worker and can confabulate.
@@ -110,6 +114,12 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: a test in `tests/` proving a rental-shaped `/v1/org/request` returns
   research-department output (stub mode: the honest empty report), not a free-form fabrication;
   existing supervisor tests still pass.
+- Completed: `request_is_research_shaped` in `model_routing.py`, autoroute in
+  `api/routes.py::org_request` with supervisor fallback and the `research_autoroute` audit
+  event, kill-switch `ORG_CONTROL_RESEARCH_AUTOROUTE`, full brief as policy-validated
+  `topic_full` payload (8k cap, secret scan; ledger payload bound raised to 10k with a
+  boundary test), hardened research_worker prompt. Tests: `tests/test_research_autoroute.py`
+  (14 tests).
 
 ### P3. Grounding-rate golden eval suite (the measurement gate Tier 2 depends on)
 
@@ -217,7 +227,16 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   LiteLLM passthrough param. Record the verdict in `docs/research-notes.md`.
 - Done means: a documented live test result; config adjusted accordingly.
 
-### P10. Live end-to-end smoke and PR
+### P10. Live end-to-end smoke and PR. STATUS: IN PROGRESS 2026-06-10
+
+- Findings so far: the branch was deployed to the local stack (worktree
+  `docker compose up -d --build org-control`; compose project pinned `name: agent-org`, env
+  copied from the main checkout's gitignored `.env`). First live smoke returned HTTP 200 in
+  18s with 9 pages fetched and an honest zero-verified report, which exposed the real root
+  cause of every "failing to produce" symptom: the deployed stack ran
+  `ORG_CONTROL_MODEL_MODE=stub`, so org-control had NEVER made a real model call. The local
+  `.env` files were flipped to `live` (qwen3:8b is pulled) and the container recreated; a live
+  smoke with real extraction is the remaining proof, then the PR.
 
 - Why: everything above is proven offline; the final proof is one real run.
 - How: Docker up (`scripts/verify.ps1`), Ollama with `qwen3:8b`, then either
