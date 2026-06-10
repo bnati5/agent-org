@@ -15,6 +15,7 @@ from org_control.research.grounding import (
     normalize_url,
     quote_supported_by,
     strip_unevidenced_urls,
+    value_consistent_with_quote,
 )
 from org_control.research.models import (
     EvidenceRecord,
@@ -25,7 +26,8 @@ from org_control.research.models import (
     Support,
     clamp_text,
 )
-from org_control.research.extract import propose_record, record_id_for
+from org_control.research.acquire import extract_source_date
+from org_control.research.extract import propose_record, propose_records, record_id_for
 from org_control.research.pipeline import run_research
 from org_control.research.planner import ResearchPlan, SubQuery, build_plan
 from org_control.research.acquire import WebAcquisition, build_web_acquisition
@@ -39,7 +41,7 @@ from org_control.research.spec import (
     parse_budget,
     parse_max_results,
 )
-from org_control.research.verify import rank_score, verdict_for, verify_records
+from org_control.research.verify import chain_of_verification, rank_score, verdict_for, verify_records
 
 __all__ = [
     "EvidenceRecord",
@@ -55,6 +57,7 @@ __all__ = [
     "normalize_url",
     "quote_supported_by",
     "strip_unevidenced_urls",
+    "value_consistent_with_quote",
     "BudgetRange",
     "FieldSpec",
     "ResearchSpec",
@@ -66,7 +69,10 @@ __all__ = [
     "SubQuery",
     "build_plan",
     "propose_record",
+    "propose_records",
     "record_id_for",
+    "extract_source_date",
+    "chain_of_verification",
     "ResearchReport",
     "Verdict",
     "VerifiedRecord",

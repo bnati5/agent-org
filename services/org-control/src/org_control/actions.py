@@ -462,7 +462,9 @@ class ActionLedger:
                 output = {"dry_run": True, "topic": action.target, "executor": "grounded_research"}
             else:
                 try:
-                    acquisition = build_web_acquisition(self.settings)
+                    acquisition = build_web_acquisition(
+                        self.settings, search=self.search, browser=self.browser
+                    )
                     report = run_research(
                         action.target,
                         search_fn=acquisition.search_fn,

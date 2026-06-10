@@ -60,6 +60,12 @@ def normalize_url(url: str) -> str:
     host = (parts.hostname or "").lower()
     if not host:
         return ""
+    # IDNA-encode so a unicode host and its punycode form share one identity; the search
+    # provider and the browser worker routinely disagree on which form they return.
+    try:
+        host = host.encode("idna").decode("ascii")
+    except (UnicodeError, UnicodeDecodeError):
+        pass
     if host.startswith("www."):
         host = host[4:]
     netloc = host
@@ -98,6 +104,31 @@ def quote_supported_by(quote: str, text: str, min_chars: int = DEFAULT_MIN_QUOTE
     if len(normalized_quote) < max(1, min_chars):
         return False
     return normalized_quote in _norm_ws(text)
+
+
+_DIGIT_GROUP = re.compile(r"\d[\d,.]*")
+
+
+def value_consistent_with_quote(value: str, quote: str) -> bool:
+    """Deterministic entailment proxy: every number in the value must appear in the quote.
+
+    Closes the quote-laundering hole where a fabricated value (a rent, an address number, a
+    square footage, a transit time) is paired with ANY real but unrelated span of the page.
+    Numeric fields are exactly where fabrication does damage, and digit-group containment is
+    checkable without a model. Values without digits pass here and are left to the
+    chain-of-verification pass, because token-overlap heuristics over-reject legitimate
+    yes/no and categorical answers.
+    """
+
+    def _groups(text: str) -> list[str]:
+        return [group.replace(",", "").rstrip(".") for group in _DIGIT_GROUP.findall(str(text or ""))]
+
+    value_numbers = _groups(value)
+    if not value_numbers:
+        return True
+    quote_numbers = set(_groups(quote))
+    flat_quote = _norm_ws(quote).replace(",", "")
+    return all(number in quote_numbers or number in flat_quote for number in value_numbers)
 
 
 def strip_unevidenced_urls(
@@ -155,6 +186,9 @@ def _ground_claim(claim: FieldClaim, evidence: EvidenceSet, guard: GroundingGuar
         doc = evidence.doc_for(claim.source_url)
         if doc is None or not quote_supported_by(claim.quote, doc.text, guard.min_quote_chars):
             return claim.as_unknown()
+        if not value_consistent_with_quote(claim.value, claim.quote):
+            # The quote is real but does not contain the value's numbers: laundering.
+            return claim.as_unknown()
         return _fill_dates(claim, doc)
     if claim.support == "inferred":
         doc = evidence.doc_for(claim.source_url)
@@ -194,6 +228,9 @@ def _record_freshness(
         return "unknown"
     most_recent = max(dates)
     age_days = (now - most_recent).total_seconds() / 86_400.0
+    if age_days < -1.0:
+        # A future-dated source is a parsing artifact or a fabricated date, not freshness.
+        return "unknown"
     return "fresh" if age_days <= guard.freshness_max_age_days else "stale"
 
 
@@ -223,10 +260,23 @@ def apply_grounding_guard(
             result.dropped.append((record.record_id, "primary_url not in evidence set"))
             continue
 
-        grounded = [_ground_claim(claim, evidence, guard) for claim in record.fields]
-        by_field = {claim.field: claim for claim in grounded}
-
         flags: list[str] = []
+
+        # Dedupe claims per field BEFORE grounding so duplicates can neither inflate the
+        # support score nor silently override an earlier value (last-write-wins attack).
+        deduped: list[FieldClaim] = []
+        first_by_field: dict[str, FieldClaim] = {}
+        for claim in record.fields:
+            existing = first_by_field.get(claim.field)
+            if existing is None:
+                first_by_field[claim.field] = claim
+                deduped.append(claim)
+            elif _norm_ws(claim.value) != _norm_ws(existing.value):
+                if "conflicting_claims" not in flags:
+                    flags.append("conflicting_claims")
+
+        grounded = [_ground_claim(claim, evidence, guard) for claim in deduped]
+        by_field = {claim.field: claim for claim in grounded}
         for required_field in required:
             existing = by_field.get(required_field)
             if existing is None:

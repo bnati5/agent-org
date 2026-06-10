@@ -21,13 +21,13 @@ from datetime import datetime
 
 from org_control.config import Settings
 from org_control.llm import LLMClient
-from org_control.research.extract import propose_record
+from org_control.research.extract import propose_records
 from org_control.research.grounding import GroundingGuard, apply_grounding_guard, normalize_url
 from org_control.research.models import EvidenceRecord, EvidenceSet, FetchedDoc
 from org_control.research.planner import SubQuery, build_plan
 from org_control.research.report import ResearchReport, VerifiedRecord
 from org_control.research.spec import ResearchSpec, compile_spec
-from org_control.research.verify import verify_records
+from org_control.research.verify import chain_of_verification, verify_records
 
 SearchFn = Callable[[list[SubQuery]], list[str]]
 FetchFn = Callable[[list[str]], list[FetchedDoc]]
@@ -93,8 +93,14 @@ def run_research(
     plan = build_plan(spec, settings=settings)
     guard = GroundingGuard(freshness_max_age_days=spec.freshness_max_age_days)
 
+    blocklist = [token.lower() for token in spec.source_blocklist if token.strip()]
+
+    def _blocked(url: str) -> bool:
+        host = normalize_url(url).split("/", 1)[0].split("?", 1)[0]
+        return any(token in host for token in blocklist)
+
     docs_by_url: dict[str, FetchedDoc] = {}
-    records_by_url: dict[str, EvidenceRecord] = {}
+    records_by_url: dict[str, list[EvidenceRecord]] = {}
     subqueries = list(plan.subqueries)
     verified: list[VerifiedRecord] = []
     rounds_run = 0
@@ -102,12 +108,16 @@ def run_research(
     for _ in range(settings.research_max_rounds):
         rounds_run += 1
         candidate_urls = list(dict.fromkeys(search_fn(subqueries)))
-        new_urls = [url for url in candidate_urls if normalize_url(url) not in docs_by_url]
+        new_urls = [
+            url
+            for url in candidate_urls
+            if normalize_url(url) not in docs_by_url and not _blocked(url)
+        ]
         fetched = fetch_fn(new_urls) if new_urls else []
         added = False
         for doc in fetched:
             key = normalize_url(doc.url)
-            if key and key not in docs_by_url:
+            if key and key not in docs_by_url and not _blocked(doc.url):
                 docs_by_url[key] = doc
                 added = True
 
@@ -116,11 +126,20 @@ def run_research(
         # re-calling the model on pages already seen (model calls are the scarce resource).
         for key, doc in docs_by_url.items():
             if key not in records_by_url:
-                records_by_url[key] = propose_record(doc, spec, llm=llm, settings=settings)
-        proposed = list(records_by_url.values())
+                records_by_url[key] = propose_records(doc, spec, llm=llm, settings=settings)
+        proposed = [record for records in records_by_url.values() for record in records]
         guarded = apply_grounding_guard(
             proposed, evidence, required_fields=spec.required_fields(), guard=guard, now=now
         )
+        # Chain-of-verification: semantic check of each quoted claim against its own quote,
+        # then re-guard so any downgraded claims are re-scored deterministically.
+        cove_revised = chain_of_verification(
+            guarded.kept, llm=llm, settings=settings, required_fields=spec.required_fields()
+        )
+        if cove_revised is not guarded.kept:
+            guarded = apply_grounding_guard(
+                cove_revised, evidence, required_fields=spec.required_fields(), guard=guard, now=now
+            )
         verified = verify_records(guarded.kept, settings=settings)
 
         good = [item for item in verified if item.verdict == "verified"]
@@ -129,9 +148,21 @@ def run_research(
         if not added and rounds_run > 1:
             # Corrective loop made no new evidence available; stop rather than spin.
             break
-        # Corrective re-acquisition: broaden by dropping source-filtered queries so the next
-        # round casts a wider net for the still-missing results.
-        subqueries = [sq for sq in plan.subqueries if sq.purpose == "discover"] or plan.subqueries
+        # Corrective re-acquisition, CRAG-style: target the fields that are still missing
+        # with field-specific queries, plus the broad discover sweep as a fallback.
+        missing = _unverified_required(verified, spec)
+        targeted = [
+            SubQuery(
+                query=" ".join(part for part in (spec.entity, location, field_name) if part).strip(),
+                purpose="targeted",
+                location=location,
+                target_fields=[field_name],
+            )
+            for field_name in missing
+            for location in (spec.locations[:3] or [""])
+        ]
+        discover = [sq for sq in plan.subqueries if sq.purpose == "discover"]
+        subqueries = (targeted + discover)[: settings.research_max_subqueries] or plan.subqueries
 
     good = [item for item in verified if item.verdict == "verified"][: spec.max_results]
     could_not = [item for item in verified if item.verdict != "verified"]

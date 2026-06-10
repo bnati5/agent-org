@@ -126,14 +126,50 @@ def _to_amount(raw: str) -> float | None:
     return float(digits)
 
 
+_YEAR_LIKE = re.compile(r"^(19|20)\d{2}$")
+_BUDGET_CONTEXT = (
+    "rent",
+    "budget",
+    "price",
+    "cost",
+    "pay",
+    "fee",
+    "month",
+    "/mo",
+    "per mo",
+    "maximum",
+    "max",
+    "up to",
+    "above",
+    "stretch",
+)
+
+
+def _candidate_amounts(request: str) -> set[float]:
+    """Amounts that plausibly denote money: a $ sign nearby or budget context, never a bare year.
+
+    A bare 3-4 digit token (a year, a square footage, a street number) must not silently
+    become a budget ceiling; that failure class is how the original incident inflated specs.
+    """
+
+    amounts: set[float] = set()
+    for match in _AMOUNT.finditer(request):
+        value = _to_amount(match.group(1))
+        if value is None or value < 100:
+            continue
+        has_dollar = "$" in request[max(0, match.start() - 2) : match.start() + 1]
+        if _YEAR_LIKE.match(match.group(1).replace(",", "")) and not has_dollar:
+            continue
+        window = request[max(0, match.start() - 40) : match.end() + 40].lower()
+        if has_dollar or any(keyword in window for keyword in _BUDGET_CONTEXT):
+            amounts.add(value)
+    return amounts
+
+
 def parse_budget(request: str) -> BudgetRange | None:
     """Parse budget numbers deterministically. Numbers are never left to a model."""
 
-    amounts: list[float] = []
-    for match in _AMOUNT.finditer(request):
-        value = _to_amount(match.group(1))
-        if value is not None and value >= 100:
-            amounts.append(value)
+    amounts = _candidate_amounts(request)
     if not amounts:
         return None
 
@@ -142,13 +178,15 @@ def parse_budget(request: str) -> BudgetRange | None:
     if range_match:
         low = _to_amount(range_match.group(1))
         high = _to_amount(range_match.group(2))
-        if low is not None and high is not None:
+        if low in amounts and high in amounts:
             ideal_min, ideal_max = sorted((low, high))
 
     hard_max = None
     max_match = _MAX.search(request)
     if max_match:
-        hard_max = _to_amount(max_match.group(1))
+        candidate = _to_amount(max_match.group(1))
+        if candidate in amounts:
+            hard_max = candidate
     largest = max(amounts)
     hard_max = max(hard_max, largest) if hard_max is not None else largest
 
@@ -274,15 +312,68 @@ _ENRICH_SYSTEM = (
 )
 
 
+_ENRICH_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "research_spec_enrichment",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "entity": {"type": "string"},
+                "locations": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
+                "fields": {
+                    "type": "array",
+                    "maxItems": 40,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "description": {"type": "string"},
+                            "required": {"type": "boolean"},
+                            "unknown_ok": {"type": "boolean"},
+                        },
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+                "hard_constraints": {"type": "array", "items": {"type": "string"}, "maxItems": 40},
+                "preferences": {"type": "array", "items": {"type": "string"}, "maxItems": 40},
+                "scoring_rubric": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "weight": {"type": "number"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+                "source_allowlist": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
+                "source_blocklist": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
+            },
+            "required": ["entity", "fields"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 def _try_llm_enrichment(request: str, llm: LLMClient, settings: Settings) -> dict | None:
     if settings.model_mode == "stub":
         return None
+    response_format = _ENRICH_SCHEMA if settings.research_schema_constrained else {"type": "json_object"}
     try:
+        # The resident workhorse handles enrichment too: a single research run must never
+        # force a model swap on the 8 GB card (docs/model-strategy.md no-thrash rule).
         result = llm.complete(
             system=_ENRICH_SYSTEM,
             prompt=request,
-            model=settings.reason_model,
-            response_format={"type": "json_object"},
+            model=settings.default_model,
+            response_format=response_format,
         )
     except Exception:
         return None

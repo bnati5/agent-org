@@ -31,7 +31,7 @@ class FixedBrowser:
 
 
 def _client(tmp_path, monkeypatch, token: str = "") -> TestClient:
-    def fake_build(settings, now=None):
+    def fake_build(settings, **kwargs):
         return WebAcquisition(settings=settings, search=FixedSearch(), browser=FixedBrowser(), now=NOW)
 
     monkeypatch.setattr("org_control.actions.build_web_acquisition", fake_build)

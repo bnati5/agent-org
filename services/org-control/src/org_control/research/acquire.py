@@ -13,6 +13,7 @@ become an unverified claim.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -22,6 +23,40 @@ from org_control.research.grounding import normalize_url
 from org_control.research.models import FetchedDoc
 from org_control.research.planner import SubQuery
 from org_control.search import SearchExecutionError, SearchExecutor
+
+_ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+_MONTH_DATE = re.compile(
+    r"\b(?:posted|updated|listed|published)(?:\s+on)?\s*:?\s*"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(\d{1,2}),?\s+(20\d{2})",
+    re.IGNORECASE,
+)
+_MONTHS = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+
+
+def extract_source_date(text: str) -> str:
+    """Best-effort, deterministic source date from page text.
+
+    Prefers an explicitly labeled posted/updated date, then falls back to the first ISO date
+    on the page. Returns an ISO date string or "" so freshness can degrade honestly to
+    fetched_at when a page exposes no date at all.
+    """
+
+    sample = str(text or "")[:20_000]
+    labeled = _MONTH_DATE.search(sample)
+    if labeled:
+        month = _MONTHS[labeled.group(1).lower()]
+        day = int(labeled.group(2))
+        year = int(labeled.group(3))
+        try:
+            return datetime(year, month, day, tzinfo=UTC).date().isoformat()
+        except ValueError:
+            pass
+    iso = _ISO_DATE.search(sample)
+    return iso.group(1) if iso else ""
 
 
 @dataclass
@@ -70,14 +105,27 @@ class WebAcquisition:
             if not text.strip():
                 continue
             final_url = str(data.get("final_url") or url)
-            docs.append(FetchedDoc(url=final_url, text=text, fetched_at=fetched_at, source_date=""))
+            docs.append(
+                FetchedDoc(
+                    url=final_url,
+                    text=text,
+                    fetched_at=fetched_at,
+                    source_date=extract_source_date(text),
+                )
+            )
         return docs
 
 
-def build_web_acquisition(settings: Settings, *, now: datetime | None = None) -> WebAcquisition:
+def build_web_acquisition(
+    settings: Settings,
+    *,
+    search: SearchExecutor | None = None,
+    browser: BrowserExecutor | None = None,
+    now: datetime | None = None,
+) -> WebAcquisition:
     return WebAcquisition(
         settings=settings,
-        search=SearchExecutor(settings),
-        browser=BrowserExecutor(settings),
+        search=search if search is not None else SearchExecutor(settings),
+        browser=browser if browser is not None else BrowserExecutor(settings),
         now=now,
     )

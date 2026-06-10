@@ -45,10 +45,12 @@ class SequenceLLM:
 # --- schema-constrained decoding ---------------------------------------------------
 
 
-def test_extraction_schema_has_a_property_per_field():
+def test_extraction_schema_constrains_record_arrays_with_a_property_per_field():
     schema = _extraction_schema(_spec())
     assert schema["type"] == "json_schema"
-    props = schema["json_schema"]["schema"]["properties"]
+    records = schema["json_schema"]["schema"]["properties"]["records"]
+    assert records["type"] == "array"
+    props = records["items"]["properties"]
     assert set(props) == {"address", "rent", "gym"}
     assert props["address"]["required"] == ["value", "quote"]
 

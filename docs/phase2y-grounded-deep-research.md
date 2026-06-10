@@ -303,14 +303,59 @@ shortlist improves over time instead of restarting from zero.
   `tests/test_research_pipeline.py`, 9 tests. The end-to-end test proves a real listing verifies,
   a thin page lands in could-not-verify, and a model-claimed gym with no source quote is forced to
   Unknown.
-- Phase 4 NEXT: wire the injected `search_fn`/`fetch_fn` to the real SearXNG `SearchExecutor` and
-  the browser-worker extractor; add the `research_run` action type, policy with a test per
-  decision, executor, and the `/v1/research/run` route (added to both proxy configs). Add the
-  gated `account_create` action as `step_up` (human-approved per site; no CAPTCHA handling).
-- Phase 5: Control Room surface and Hermes `/org research`, reusing existing panel and command
-  patterns. Replace the unsafe free-form rental answer path with this department.
-- Phase 6: prompt-optimization pass in the `model_eval` harness and the scheduled incremental
-  research task.
+- Phase 4 DONE: real acquisition adapters (`research/acquire.py`) bind the pipeline to the
+  SearXNG `SearchExecutor` and the browser-worker extractor (reusing the ledger's injected
+  clients); `research_run` action type (auto, public-only) with a policy test per decision, an
+  executor branch, and the `/v1/research/run` route in both proxy configs. `account_create`
+  remains human-approved `step_up`; no CAPTCHA handling, by policy.
+- Phase 5 (Hermes) DONE: Telegram now has `/org research <topic>` and the `agentorg_research`
+  tool, both routed to `/v1/research/run` with an extended timeout, formatting only verified,
+  quoted results plus the explicit could-not-verify list. The Control Room panel remains open
+  work, as does retiring the free-form supervisor path for research-shaped questions.
+- Phase 6: prompt-optimization pass in the `model_eval` harness (including a grounding-rate
+  golden suite, currently missing from `model_eval_suites.py`), the scheduled incremental
+  research task with persisted specs and run-over-run diffing, and the Tier-2 embedding +
+  reranker entailment layer once measured on the real machine.
+
+## 13.1 Adversarial audit hardening (2026-06-10)
+
+A multi-agent adversarial audit (7 dimensions, findings independently re-verified against the
+code) confirmed and fixed the following in one hardening round, each locked in by a regression
+test in `tests/test_research_audit_fixes.py`:
+
+- Quote laundering (critical): a fabricated numeric value paired with any real-but-unrelated
+  page quote passed the guard. Fixed with `value_consistent_with_quote`: every digit group in a
+  value must appear in its quote; digitless values defer to chain-of-verification.
+- Chain-of-verification was designed but unbuilt. Implemented as a bounded, fail-open,
+  schema-constrained model pass (`verify.chain_of_verification`) that re-checks each quoted
+  claim against its own quote and downgrades refuted claims; the pipeline re-guards after it.
+- Multi-record pages collapsed to one Frankenstein record. The extractor now returns one record
+  per distinct result (bounded array schema), and numeric consistency kills cross-listing
+  field mixes.
+- Freshness was dead on the live path (`source_date` hardcoded empty; future dates scored
+  fresh). `extract_source_date` parses labeled and ISO dates from page text; future-dated
+  sources score `unknown`, never fresh.
+- `parse_budget` turned bare years and sqft numbers into budget caps. Amounts now require a
+  dollar sign or budget context, and year-like bare numbers are excluded.
+- Self-consistency shipped disabled (k=1) and kept the first sample's quote blindly. Default is
+  now k=3 (quality over speed, per the owner's mandate), an even split rejects the field, and
+  the quote that actually verifies against the page wins.
+- `strip_unevidenced_urls` was implemented but never called. `report_payload` now strips any
+  URL outside the run's provenance from all free text.
+- `source_blocklist` was dead; the pipeline now filters blocked hosts at acquisition.
+- Duplicate field claims could inflate `support_score` and silently last-write-win; claims are
+  deduped first-wins with a `conflicting_claims` flag.
+- Unicode and punycode hosts now normalize to one identity (IDNA) so evidence matching cannot
+  miss across the search-provider/browser-worker boundary.
+- Spec enrichment is schema-constrained and routed to the resident workhorse model, keeping a
+  research run single-model on the 8 GB card; the corrective loop now generates field-targeted
+  queries from the still-unverified required fields instead of only broadening.
+- Telegram fix (critical): `/org research` and `agentorg_research` did not exist, so rental
+  queries still hit the free-form path that fabricated listings. Built in Phase 5 above.
+
+Known-open, deliberately not claimed as done: the Control Room research panel, retiring the
+free-form path for research-shaped questions, the grounding-rate eval suite, incremental
+memory, and the measured Tier-2 entailment layer (all Phase 6 scope).
 
 ## 14. What changes for the user
 

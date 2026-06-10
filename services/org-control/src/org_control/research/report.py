@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from org_control.research.models import EvidenceRecord
+from org_control.research.models import EvidenceRecord, EvidenceSet, FetchedDoc
 
 Verdict = Literal["verified", "needs_verification", "rejected"]
 
@@ -37,10 +37,12 @@ class ResearchReport(BaseModel):
     rounds_run: int = 0
 
 
-def _record_payload(item: VerifiedRecord, *, max_fields: int = 40, quote_max: int = 240) -> dict:
+def _record_payload(
+    item: VerifiedRecord, sanitize, *, max_fields: int = 40, quote_max: int = 240
+) -> dict:
     record = item.record
     return {
-        "title": record.title,
+        "title": sanitize(record.title),
         "primary_url": record.primary_url,
         "verdict": item.verdict,
         "rank_score": item.rank_score,
@@ -50,9 +52,9 @@ def _record_payload(item: VerifiedRecord, *, max_fields: int = 40, quote_max: in
         "fields": [
             {
                 "field": claim.field,
-                "value": claim.value,
+                "value": sanitize(claim.value),
                 "support": claim.support,
-                "quote": claim.quote[:quote_max],
+                "quote": sanitize(claim.quote[:quote_max]),
                 "source_url": claim.source_url,
                 "source_date": claim.source_date,
             }
@@ -68,17 +70,28 @@ def report_payload(
     """Bound a report into a redacted, JSON-safe dict for the action ledger and API.
 
     Field values and quotes are already redacted and length-bounded at the model layer; this
-    only caps list sizes so a run can never write an unbounded result into the ledger.
+    caps list sizes so a run can never write an unbounded result into the ledger, and strips
+    any URL inside free text that is not in the run's provenance (the documented grounding
+    rule that in-prose links must come from fetched pages only).
     """
+
+    from org_control.research.grounding import strip_unevidenced_urls
+
+    evidence = EvidenceSet(docs=[FetchedDoc(url=url) for url in report.provenance])
+
+    def sanitize(text: str) -> str:
+        return strip_unevidenced_urls(text, evidence)
 
     return {
         "objective": report.objective,
         "entity": report.entity,
-        "verified": [_record_payload(item) for item in report.verified[:max_verified]],
-        "could_not_verify": [_record_payload(item) for item in report.could_not_verify[:max_unverified]],
+        "verified": [_record_payload(item, sanitize) for item in report.verified[:max_verified]],
+        "could_not_verify": [
+            _record_payload(item, sanitize) for item in report.could_not_verify[:max_unverified]
+        ],
         "provenance": report.provenance[:max_provenance],
-        "coverage_notes": report.coverage_notes[:10],
+        "coverage_notes": [sanitize(note) for note in report.coverage_notes[:10]],
         "next_search_plan": report.next_search_plan[:10],
-        "questions_for_user": report.questions_for_user[:5],
+        "questions_for_user": [sanitize(question) for question in report.questions_for_user[:5]],
         "rounds_run": report.rounds_run,
     }

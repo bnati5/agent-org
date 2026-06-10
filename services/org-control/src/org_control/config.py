@@ -63,8 +63,9 @@ class Settings:
     research_min_support: float = 0.5
     research_max_rounds: int = 2
     research_max_fetches: int = 12
-    research_extract_samples: int = 1
+    research_extract_samples: int = 3
     research_schema_constrained: bool = True
+    research_cove_enabled: bool = True
 
 
 def _int_env(name: str, default: int) -> int:
@@ -148,6 +149,7 @@ def get_settings() -> Settings:
         research_min_support=_float_env("RESEARCH_MIN_SUPPORT", 0.5),
         research_max_rounds=max(1, min(_int_env("RESEARCH_MAX_ROUNDS", 2), 5)),
         research_max_fetches=max(1, min(_int_env("RESEARCH_MAX_FETCHES", 12), 40)),
-        research_extract_samples=max(1, min(_int_env("RESEARCH_EXTRACT_SAMPLES", 1), 7)),
+        research_extract_samples=max(1, min(_int_env("RESEARCH_EXTRACT_SAMPLES", 3), 7)),
         research_schema_constrained=_bool_env("RESEARCH_SCHEMA_CONSTRAINED", True),
+        research_cove_enabled=_bool_env("RESEARCH_COVE_ENABLED", True),
     )
