@@ -21,6 +21,8 @@ from org_control.maintenance import (
     sanitize_maintenance_report,
 )
 from org_control.memory import MemoryWriteResult, SharedMemoryStore
+from org_control.model_routing import request_is_research_shaped
+from org_control.research import format_report_text
 from org_control.models import (
     ActionDecisionRequest,
     ActionExecuteRequest,
@@ -57,6 +59,7 @@ from org_control.models import (
     ResearchRunResponse,
     OrgRequest,
     OrgResponse,
+    WorkerResult,
     PolicyDecision,
     PolicyEvaluationResponse,
     SearchRequest,
@@ -407,10 +410,10 @@ def create_router(
                 proposer="org_control",
                 department=request.department,
                 action_type="research_run",
-                target=request.topic,
+                target=" ".join(request.topic.split())[:500],
                 description=f"Run grounded deep research for the topic from {request.source}.",
                 risk="low",
-                payload={},
+                payload={"topic_full": request.topic},
             )
         )
         if not action.decision.allowed:
@@ -580,6 +583,61 @@ def create_router(
             ]
         )
 
+    def _research_autoroute_response(request: OrgRequest, request_id: str) -> OrgResponse | None:
+        """Force research-shaped free-form requests through the grounded department.
+
+        Returns None on any policy block or execution failure so the caller falls back to
+        the supervisor; the deterministic route must never make the org less available.
+        """
+
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department="research",
+                action_type="research_run",
+                target=" ".join(request.message.split())[:500],
+                description=f"Grounded research autoroute from {request.source}.",
+                risk="low",
+                payload={"topic_full": request.message[:8_000]},
+            )
+        )
+        if not action.decision.allowed or action.status != "approved":
+            return None
+        result = actions.execute(action.action_id, ActionExecuteRequest(actor="org_control"))
+        if result is None or result.output is None or "error" in result.output:
+            return None
+        audit.write(
+            AuditRecord(
+                request_id=request_id,
+                timestamp=datetime.now(UTC),
+                event_type="research_autoroute",
+                from_agent="org_control",
+                to_agent="research_department",
+                department="research",
+                allowed=True,
+                reason="research-shaped request deterministically routed to the grounded research department",
+                message_summary=summarize_message(request.message),
+                model_used=None,
+                trace_id=None,
+                metadata={"action_id": result.action.action_id, "source": request.source},
+            )
+        )
+        coverage = "; ".join(result.output.get("coverage_notes") or [])[:400]
+        return OrgResponse(
+            request_id=request_id,
+            final_response=format_report_text(result.output),
+            manager="research_department",
+            workers=[
+                WorkerResult(
+                    agent="grounded_research",
+                    content=coverage or "grounded research run completed",
+                    model_used="grounded_research_pipeline",
+                )
+            ],
+            policy_decisions=[action.decision],
+            handoffs=[],
+        )
+
     @router.post("/v1/org/request", response_model=OrgResponse, dependencies=[Depends(require_gateway_token)])
     def org_request(request: OrgRequest, http_request: Request) -> OrgResponse:
         request_id = str(uuid4())
@@ -641,13 +699,17 @@ def create_router(
                     },
                 )
             )
-        runner = SupervisorRunner(settings=settings, audit=audit, llm=llm, handoffs=handoffs)
-        response = runner.run(
-            request_id=request_id,
-            message=request.message,
-            department=request.department,
-            memory_context=memory_context,
-        )
+        response = None
+        if settings.research_autoroute and request_is_research_shaped(request.message):
+            response = _research_autoroute_response(request, request_id)
+        if response is None:
+            runner = SupervisorRunner(settings=settings, audit=audit, llm=llm, handoffs=handoffs)
+            response = runner.run(
+                request_id=request_id,
+                message=request.message,
+                department=request.department,
+                memory_context=memory_context,
+            )
         memory.record_turn(
             request_id=request_id,
             user_message=request.message,

@@ -31,7 +31,13 @@ from org_control.research.extract import propose_record, propose_records, record
 from org_control.research.pipeline import run_research
 from org_control.research.planner import ResearchPlan, SubQuery, build_plan
 from org_control.research.acquire import WebAcquisition, build_web_acquisition
-from org_control.research.report import ResearchReport, Verdict, VerifiedRecord, report_payload
+from org_control.research.report import (
+    ResearchReport,
+    Verdict,
+    VerifiedRecord,
+    format_report_text,
+    report_payload,
+)
 from org_control.research.spec import (
     BudgetRange,
     FieldSpec,
@@ -77,6 +83,7 @@ __all__ = [
     "Verdict",
     "VerifiedRecord",
     "report_payload",
+    "format_report_text",
     "rank_score",
     "verdict_for",
     "verify_records",

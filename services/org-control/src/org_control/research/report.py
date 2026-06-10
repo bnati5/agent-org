@@ -95,3 +95,48 @@ def report_payload(
         "questions_for_user": [sanitize(question) for question in report.questions_for_user[:5]],
         "rounds_run": report.rounds_run,
     }
+
+
+def format_report_text(payload: dict) -> str:
+    """Render a report payload as plain chat text for Telegram and the org request path.
+
+    Mirrors the Hermes formatting contract: verified results with real links and honest
+    Unknowns first, then the explicit could-not-verify list, coverage notes, and questions.
+    """
+
+    lines = [f"Grounded research: {payload.get('objective', '')}"]
+    verified = payload.get("verified") if isinstance(payload.get("verified"), list) else []
+    if verified:
+        lines.append("")
+        lines.append(f"Verified results ({len(verified)}), every fact quoted from a fetched page:")
+        for index, record in enumerate(verified, start=1):
+            lines.append(f"{index}. {record.get('title', '')}")
+            lines.append(f"   link: {record.get('primary_url', '')}")
+            lines.append(
+                f"   support: {float(record.get('support_score', 0.0)):.0%}, "
+                f"freshness: {record.get('freshness', 'unknown')}"
+            )
+            for field in record.get("fields", []):
+                lines.append(f"   - {field.get('field', '')}: {field.get('value', '')}")
+            for note in record.get("verification_notes", [])[:3]:
+                lines.append(f"   note: {note}")
+    else:
+        lines.append("")
+        lines.append(
+            "No result could be fully verified from fetched pages this run. "
+            "Nothing is invented to fill the gap."
+        )
+    could_not = payload.get("could_not_verify") if isinstance(payload.get("could_not_verify"), list) else []
+    if could_not:
+        lines.append("")
+        lines.append(f"Could not verify ({len(could_not)}), leads only, not confirmed:")
+        for record in could_not[:5]:
+            lines.append(f"- {record.get('title', '')}: {record.get('primary_url', '')}")
+    for key, label in (("coverage_notes", "Coverage:"), ("questions_for_user", "Questions for you:")):
+        items = payload.get(key) if isinstance(payload.get(key), list) else []
+        if items:
+            lines.append("")
+            lines.append(label)
+            for item in items:
+                lines.append(f"- {item}")
+    return "\n".join(lines).strip()

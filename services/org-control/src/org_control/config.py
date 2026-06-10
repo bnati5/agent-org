@@ -66,6 +66,7 @@ class Settings:
     research_extract_samples: int = 3
     research_schema_constrained: bool = True
     research_cove_enabled: bool = True
+    research_autoroute: bool = True
 
 
 def _int_env(name: str, default: int) -> int:
@@ -152,4 +153,5 @@ def get_settings() -> Settings:
         research_extract_samples=max(1, min(_int_env("RESEARCH_EXTRACT_SAMPLES", 3), 7)),
         research_schema_constrained=_bool_env("RESEARCH_SCHEMA_CONSTRAINED", True),
         research_cove_enabled=_bool_env("RESEARCH_COVE_ENABLED", True),
+        research_autoroute=_bool_env("ORG_CONTROL_RESEARCH_AUTOROUTE", True),
     )

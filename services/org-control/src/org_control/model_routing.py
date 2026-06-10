@@ -117,6 +117,87 @@ def task_is_uncensored_content(message: str) -> bool:
     return any(phrase in lowered for phrase in UNCENSORED_PHRASES)
 
 
+RESEARCH_INTENT_TOKENS = {
+    "find",
+    "finding",
+    "search",
+    "searching",
+    "research",
+    "compare",
+    "comparing",
+    "locate",
+    "lookup",
+    "scout",
+    "hunt",
+}
+
+RESEARCH_ENTITY_TOKENS = {
+    "listing",
+    "listings",
+    "rental",
+    "rentals",
+    "apartment",
+    "apartments",
+    "condo",
+    "condos",
+    "house",
+    "housing",
+    "rent",
+    "lease",
+    "buy",
+    "purchase",
+    "price",
+    "prices",
+    "pricing",
+    "product",
+    "products",
+    "deal",
+    "deals",
+    "vendor",
+    "vendors",
+    "flight",
+    "flights",
+    "hotel",
+    "hotels",
+    "restaurant",
+    "restaurants",
+    "laptop",
+    "laptops",
+    "car",
+    "cars",
+}
+
+RESEARCH_PHRASES = {
+    "real listings",
+    "exact links",
+    "deep research",
+    "deep-research",
+    "do not invent",
+    "verified listings",
+    "verified options",
+    "only return real",
+}
+
+
+def request_is_research_shaped(message: str) -> bool:
+    """Deterministic detector for requests that need grounded, source-verified research.
+
+    True when the message both expresses search intent and names a real-world purchasable or
+    rentable entity, or when it explicitly asks for verified/real results. These requests must
+    never be answered by a bare LLM completion: that is the confabulation path that fabricated
+    rental listings on 2026-06-09. Routing is deterministic so a small chat model's tool choice
+    can never bypass it.
+    """
+
+    lowered = message.lower()
+    if any(phrase in lowered for phrase in RESEARCH_PHRASES):
+        return True
+    message_tokens = _tokens(message)
+    has_intent = any(token in message_tokens for token in RESEARCH_INTENT_TOKENS)
+    has_entity = any(token in message_tokens for token in RESEARCH_ENTITY_TOKENS)
+    return has_intent and has_entity
+
+
 def select_worker_model(settings: Settings, *, worker_name: str, message: str) -> str:
     if task_is_uncensored_content(message):
         return settings.uncensored_model

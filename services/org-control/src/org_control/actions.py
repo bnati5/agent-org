@@ -465,8 +465,12 @@ class ActionLedger:
                     acquisition = build_web_acquisition(
                         self.settings, search=self.search, browser=self.browser
                     )
+                    topic_full = action.payload.get("topic_full")
+                    research_request = (
+                        topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                    )
                     report = run_research(
-                        action.target,
+                        research_request,
                         search_fn=acquisition.search_fn,
                         fetch_fn=acquisition.fetch_fn,
                         llm=self.llm or LLMClient(self.settings),
