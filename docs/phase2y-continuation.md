@@ -255,6 +255,38 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   honest behavior is Unknown fields and a coverage note. Per-site adapters or operator-provided
   logins (P8) are the path to better coverage; do not weaken egress or evade bot checks.
 
+### P13. Quantized-larger-model exploration (measured challengers, owner-approved direction)
+
+- Why: the owner asked whether more aggressive quantization can put the largest possible model
+  on the 8 GB card. Everything local is already Q4; the real question is whether a larger model
+  at lower bits beats `qwen3:8b` Q4 on OUR tasks. Hardware measured 2026-06-10: RTX 3070 Ti
+  8 GB (about 6.8 GB usable beside the desktop), 48 GB system RAM (about 31 GB free).
+- Candidates, in priority order:
+  1. `qwen3-30b-a3b` (MoE, 30.5B total / 3.3B active) Q4_K_M, experts offloaded to system RAM,
+     attention and KV on GPU. The 48 GB RAM makes this viable and it is the bleeding-edge way
+     to get 30B-class knowledge on 8 GB. Try Ollama partial offload first; the sharper tool is
+     a llama.cpp server with `--n-cpu-moe` (plus optional speculative decoding), swapped in via
+     LiteLLM config only (`infra/litellm_config.yaml`), no code changes.
+  2. A 14B dense at IQ3_XS or Q3_K_M, only if it fully fits at 4k context with the q8 KV cache.
+  3. Do NOT test Q2-class dense quants or 32B+ dense: below about 3-bit the
+     larger-model-lower-bit advantage inverts (known quant crossover), and 32B dense cannot
+     avoid massive CPU spill.
+- The failure mode to watch: low-bit quants degrade exact token reproduction and format
+  adherence first, and the grounding pipeline depends on verbatim quote copying (substring
+  check) plus JSON-schema adherence. A challenger can win generic benchmarks while producing
+  more failed quotes and therefore lower verified coverage. Only the P3 grounding-rate suite
+  decides; generic leaderboards do not.
+- Pipeline economics: one research run is roughly 40-60 model calls (k=3 sampling, CoVe,
+  per-page extraction). Compare challengers per RUN (grounding rate, fabrication=0, wall
+  clock), not per call. A measured middle path is role-splitting: the larger model only for
+  low-frequency synthesis/judge calls, the resident 8B for high-frequency extraction; adopt
+  only if the eval shows the swap cost is worth it.
+- Done means: harness results for both candidates vs the `qwen3:8b` control recorded in
+  `docs/research-notes.md` with the decision and numbers; routing changes proposed as drafts
+  under the approval spine; `docs/model-strategy.md` updated. Note for the human: a used
+  24 GB GPU (e.g. RTX 3090) would dissolve the constraint entirely; that is a purchase
+  decision for the owner, not an agent action.
+
 ## 4. SOTA reference set (verified June 2026)
 
 - Deep research agents survey: arXiv:2506.18096; autonomous research agents: arXiv:2508.12752.
