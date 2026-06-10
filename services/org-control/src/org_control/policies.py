@@ -312,6 +312,19 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="opportunity scan composes auto-tier public reads and produces a report with no external writes",
         )
 
+    if request.action_type == "research_run":
+        query_safe, reason = query_is_safe(request.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="grounded research run composes auto-tier public search and reads and writes no external state",
+        )
+
     if request.action_type == "daily_assist":
         query_safe, reason = query_is_safe(request.target)
         if not query_safe:
@@ -454,6 +467,16 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved opportunity scan can execute the discovery department")
+
+    if action.action_type == "research_run":
+        query_safe, reason = query_is_safe(action.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved research run can execute the grounded research department")
 
     if action.action_type == "daily_assist":
         query_safe, reason = query_is_safe(action.target)

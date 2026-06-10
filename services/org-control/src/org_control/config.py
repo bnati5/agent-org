@@ -57,6 +57,12 @@ class Settings:
     work_items_max: int = 50
     eval_candidate_models: str = "agentorg-default,agentorg-challenger"
     eval_judge_model: str = "agentorg-reason"
+    research_max_results: int = 5
+    research_freshness_days: int = 30
+    research_max_subqueries: int = 12
+    research_min_support: float = 0.5
+    research_max_rounds: int = 2
+    research_max_fetches: int = 12
 
 
 def _int_env(name: str, default: int) -> int:
@@ -64,6 +70,16 @@ def _int_env(name: str, default: int) -> int:
     if value is None or value == "":
         return default
     return int(value)
+
+
+def _float_env(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
 
 
 @lru_cache(maxsize=1)
@@ -117,4 +133,10 @@ def get_settings() -> Settings:
         work_items_max=_int_env("WORK_ITEMS_MAX", 50),
         eval_candidate_models=os.getenv("ORG_CONTROL_EVAL_CANDIDATES", "agentorg-default,agentorg-challenger"),
         eval_judge_model=os.getenv("ORG_CONTROL_EVAL_JUDGE", "agentorg-reason"),
+        research_max_results=max(1, min(_int_env("RESEARCH_MAX_RESULTS", 5), 20)),
+        research_freshness_days=max(1, _int_env("RESEARCH_FRESHNESS_DAYS", 30)),
+        research_max_subqueries=max(1, min(_int_env("RESEARCH_MAX_SUBQUERIES", 12), 64)),
+        research_min_support=_float_env("RESEARCH_MIN_SUPPORT", 0.5),
+        research_max_rounds=max(1, min(_int_env("RESEARCH_MAX_ROUNDS", 2), 5)),
+        research_max_fetches=max(1, min(_int_env("RESEARCH_MAX_FETCHES", 12), 40)),
     )
