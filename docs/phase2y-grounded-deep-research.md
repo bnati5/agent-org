@@ -357,6 +357,12 @@ Known-open, deliberately not claimed as done: the Control Room research panel, r
 free-form path for research-shaped questions, the grounding-rate eval suite, incremental
 memory, and the measured Tier-2 entailment layer (all Phase 6 scope).
 
+The complete continuation contract for this slice, including the full audit ledger (every
+confirmed finding, its fix, and its locking test) and every remaining work item with exact
+files, implementation sketches, and acceptance criteria, lives in
+`docs/phase2y-continuation.md`. Any agent continuing this work should read that file and pick
+the next OPEN item in priority order.
+
 ## 14. What changes for the user
 
 After Phase 5, a rental request through Telegram routes to `research_run`. The reply contains only

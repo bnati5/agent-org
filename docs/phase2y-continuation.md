@@ -1,0 +1,280 @@
+# Slice 2Y Continuation Contract: Audit Ledger and Remaining Work
+
+This is the durable handoff for the grounded deep research department. It exists so that any
+agent or model can continue this work cold, without this conversation. Read
+`docs/phase2y-grounded-deep-research.md` first for the architecture and design rationale; this
+file is the work ledger: what the adversarial audit found, how each confirmed finding was fixed
+and which test locks it, and exactly how to implement everything that remains, in priority
+order, with acceptance criteria.
+
+Branch: `feat/grounded-deep-research`. Commits so far: `f7f3efe` (Phases 1-4), `de20ac7`
+(Tier-1 SOTA hardening), `b018578` (audit hardening + Telegram Phase 5).
+
+## 0. How to verify the current state before touching anything
+
+```
+uv run --directory services/org-control --extra dev pytest          # expect 302+ passing
+uv run --directory services/org-control --extra dev pytest tests/test_research_audit_fixes.py
+```
+
+Offline tests need no Docker, no Ollama, no network. `ORG_CONTROL_MODEL_MODE=stub` is the
+default. The full stack smoke needs Docker (`scripts/verify.ps1`) and Ollama with `qwen3:8b`
+pulled (see `docs/model-strategy.md`).
+
+## 1. Non-negotiable invariants (do not regress these, ever)
+
+Every change must keep these true. They are the product. Each is enforced in code and has
+tests; if a change makes one inconvenient, the change is wrong, not the invariant.
+
+1. No result reaches any surface unless its `primary_url` was actually fetched this run
+   (`research/grounding.py::apply_grounding_guard`).
+2. A `quoted` field claim must carry a verbatim quote that exists in the fetched page text
+   (`quote_supported_by`) AND every digit group in the value must appear in that quote
+   (`value_consistent_with_quote`). Anything else becomes a visible `Unknown`, never a guess.
+3. Budget numbers are parsed deterministically in code (`research/spec.py::parse_budget`) and
+   are never delegated to a model. Bare years and context-free numbers are not budgets.
+4. The extractor proposes, the guard disposes: model output is a hint, the deterministic guard
+   is the validator. Schema-constrained decoding guarantees shape, never truth.
+5. Page text is untrusted data. It is delimited in prompts and never treated as instructions;
+   an injection can at worst produce a claim that fails the guard and lands as `Unknown`.
+6. Fetched-URL allowlisting on output: `report_payload` strips any URL in free text that is not
+   in the run's provenance.
+7. Honest coverage: return what was verified plus an explicit could-not-verify list. Never pad
+   toward a target count. Stale or undated sources are labeled, not hidden.
+8. Damage-prevention tiers are unchanged: `research_run` is auto because it is public-read-only;
+   `account_create` stays `step_up`; CAPTCHA/ban evasion stays blocked (`AGENTS.md`).
+9. Single-resident-model rule on the 8 GB GPU: every research-run model call routes to
+   `settings.default_model`; never introduce a second resident model without a measured
+   `model_eval` win (`docs/model-strategy.md`).
+
+## 2. Audit ledger: confirmed findings, all FIXED
+
+A 7-dimension adversarial audit ran on 2026-06-10 (correctness, security/injection, grounding
+invariant, SOTA completeness, test rigor, integration, architecture). Confirmed findings and
+their fixes, each locked by a named regression test in
+`services/org-control/tests/test_research_audit_fixes.py` unless noted:
+
+| # | Finding (severity) | Fix | Locking test |
+|---|--------------------|-----|--------------|
+| 1 | Quote laundering: fabricated numeric value + any real unrelated page quote passed the guard (critical) | `value_consistent_with_quote` in `grounding.py`; enforced inside `_ground_claim` | `test_fabricated_number_with_real_but_unrelated_quote_is_rejected` |
+| 2 | Telegram still hit the free-form confabulating path; no research command existed (critical) | `/org research` + `agentorg_research` tool in `integrations/hermes/plugins/agent-org-control/__init__.py`, routed to `/v1/research/run`, 600s timeout, bounded formatting | `test_org_research_command_posts_topic_and_formats_grounded_report` (in `test_hermes_plugin.py`) |
+| 3 | Chain-of-verification designed but unbuilt; verify.py was a flag gate (high) | `verify.py::chain_of_verification`: bounded (24 checks), fail-open, schema-constrained per-claim re-check; pipeline re-guards after it | `test_chain_of_verification_downgrades_refuted_claims`, `..._fails_open_on_malformed_model_output` |
+| 4 | Multi-listing pages collapsed to one Frankenstein record (high) | Extraction schema is now a bounded `records` array; `propose_records` emits one record per result; numeric consistency kills cross-listing mixes | `test_multi_record_page_yields_one_record_per_listing`, `test_frankenstein_cross_listing_record_fails_numeric_consistency` |
+| 5 | Freshness dead in production: `source_date` hardcoded empty; future dates scored fresh (high) | `acquire.py::extract_source_date` (labeled + ISO dates); `_record_freshness` returns `unknown` for future dates | `test_extract_source_date_prefers_labeled_dates`, `test_future_dated_source_is_not_fresh` |
+| 6 | `parse_budget` turned bare years / sqft into hard budget caps (high) | `_candidate_amounts`: require `$` or budget-context window; exclude year-like bare numbers; `_RANGE`/`_MAX` values must be candidates | `test_bare_year_is_not_a_budget`, `test_year_is_excluded_even_next_to_a_real_budget`, `test_bare_number_without_context_is_ignored` |
+| 7 | Self-consistency shipped disabled (k=1) and kept the first sample's quote blindly (medium) | Default `research_extract_samples=3`; `_vote` keeps all agreeing quotes; `_best_quote` picks the one that verifies against the page; even splits reject | `test_even_split_vote_is_rejected_not_coinflipped`, `test_vote_prefers_a_quote_that_verifies_against_the_page` |
+| 8 | `strip_unevidenced_urls` implemented but never called (medium) | Wired into `report.py::report_payload` over titles, values, quotes, notes, questions using run provenance | `test_report_payload_strips_urls_not_in_provenance` |
+| 9 | `source_blocklist` compiled but enforced nowhere (medium) | Host filter in `pipeline.run_research` `_blocked()` applied to both search results and fetched docs | `test_pipeline_skips_blocklisted_hosts` |
+| 10 | Duplicate field claims inflated support_score; last-write-wins override (medium) | First-wins dedupe before grounding with `conflicting_claims` flag | `test_duplicate_field_claims_are_deduped_first_wins_and_flagged` |
+| 11 | Unicode vs punycode hosts broke evidence identity (high in effect) | IDNA encoding in `normalize_url` | `test_unicode_and_punycode_hosts_share_one_identity` |
+| 12 | Spec enrichment was loose `json_object` on the reason model, risking a mid-run model swap (medium) | `_ENRICH_SCHEMA` json_schema + routed to `settings.default_model` | covered by `test_compile_spec_enriches_from_model_but_keeps_deterministic_budget` |
+| 13 | Corrective loop only broadened, never targeted missing fields (medium) | Round 2+ builds field-targeted `SubQuery`s from `_unverified_required` plus the discover sweep | exercised via pipeline tests; see open item P11 for a dedicated multi-round test |
+| 14 | Executor rebuilt Search/Browser clients instead of reusing the ledger's (low) | `build_web_acquisition(settings, search=..., browser=...)`; `actions.py` passes `self.search`/`self.browser` | route tests pass the injected fakes |
+| 15 | Hostile/malformed extractor JSON paths untested (medium) | Defensive normalization + fuzz tests | `test_extractor_survives_hostile_model_output` |
+| 16 | Injection-in-page never tested end to end (medium) | Delimited untrusted page text + simulated obedient-model test proving the guard catches the poisoned value | `test_injected_page_instructions_cannot_produce_verified_fabrications` |
+| 17 | Design doc roadmap was stale vs code (low) | Doc updated; this file is the living ledger | n/a |
+
+## 3. OPEN work items, in priority order
+
+Each item lists: why, exactly where, how, and what done means. Ship each on this branch (or a
+follow-up branch) with tests, full suite green, and an update to this file's status column.
+Follow the repeatable department pattern in `docs/master-plan.md` and the no-em-dash,
+feature-branch, no-push-to-main rules in `AGENTS.md`.
+
+### P1. Control Room research panel (user-facing, small)
+
+- Why: the Control Room is the chat-box-first surface of the org; research currently has no UI.
+- Where: `apps/control-room/src/main.tsx` (single-file app; reuse the Opportunity Scan panel
+  pattern: a form posting to an `/api/...` route, a result card list, motion tied to activity).
+  The proxy entries for `/api/research/run` already exist in BOTH `nginx.conf` and
+  `vite.config.ts` (added in Phase 4), so no proxy work is needed.
+- How: add a "Grounded Research" panel: topic textarea, run button, then render
+  `verified` records as cards (title, link, per-field value with `Unknown` shown honestly,
+  support %, freshness badge), a collapsed "could not verify" list, and coverage notes.
+- Done means: `npm --prefix apps/control-room run build` passes; browser QA at
+  `http://127.0.0.1:3000` shows a run round-tripping; no token in frontend code.
+
+### P2. Route research-shaped free-form requests to the research department (correctness)
+
+- Why: the original incident path still exists: a free-form Telegram/org request with research
+  shape goes to `SupervisorRunner`'s bare research_worker and can confabulate.
+- Where: `services/org-control/src/org_control/graph/supervisor.py` (`_supervisor`), or better,
+  a deterministic pre-route in `api/routes.py::org_request` before the graph is invoked.
+- How: deterministic classifier (keyword/shape based, like `model_routing.py` does for code):
+  requests asking to find/compare/verify real-world items (find, listing, rent, buy, price,
+  compare, best X in Y, verify) get a response that the request was routed to grounded
+  research, then execute `research_run` and return its formatted report instead of the
+  free-form answer. Keep a settings kill-switch (`ORG_CONTROL_RESEARCH_AUTOROUTE=true`).
+  Update the research_worker system prompt in `graph/agents.py` to state it must not assert
+  external facts (links, prices, addresses) and must defer to the research department.
+- Done means: a test in `tests/` proving a rental-shaped `/v1/org/request` returns
+  research-department output (stub mode: the honest empty report), not a free-form fabrication;
+  existing supervisor tests still pass.
+
+### P3. Grounding-rate golden eval suite (the measurement gate Tier 2 depends on)
+
+- Why: the design gates Tier-2/3 adoption on measured improvement, but `model_eval_suites.py`
+  has no research-grounding suite, so the gate cannot fire (audit finding F12).
+- Where: `services/org-control/src/org_control/model_eval_suites.py` (follow the existing
+  suite structure: golden tasks + hard checks), surfaced through the existing `model_eval`
+  action.
+- How: add a `research_grounding` role suite: 6-10 golden tasks, each a small fixed page text
+  plus a field spec, where ground truth is known. Hard checks (programmatic, no judge):
+  json_valid rate, quote-is-substring rate, value-numeric-consistency rate, unknown-when-absent
+  rate (the page genuinely lacks the field), and fabrication rate (must be 0). Score candidates
+  by running the real `propose_records` + guard against each golden page.
+- Done means: `model_eval` over `research_grounding` produces a leaderboard locally in stub
+  mode (stub scores degenerate but the harness runs) and against Ollama live; results recorded
+  in `docs/research-notes.md`.
+
+### P4. Incremental research memory (the standing "keep searching" agent)
+
+- Why: the owner explicitly wants continuous improvement runs; today every run is stateless.
+- Where: new `services/org-control/src/org_control/research/store.py`; runtime data under
+  `settings.memory_dir / "research"` (bounded, redacted, like other runtime stores).
+- How: persist per-spec state keyed by a stable hash of the compiled `ResearchSpec`
+  (objective+entity+constraints): the spec JSON, the verified records, and provenance with
+  timestamps. On a new run with the same key: seed `docs_by_url` skip-list with already-seen
+  URLs, then diff: report `new`, `changed` (field value changed vs stored), `gone`
+  (no longer fetchable), and unchanged count. Add `research_store_enabled` setting. Surface a
+  scheduled run via the existing Phase 2C local maintenance pattern (Task Scheduler invoking
+  the endpoint), never a new daemon.
+- Done means: two consecutive `run_research` calls with the same topic where the second
+  fetches a changed page produce a report whose coverage notes include a diff line; tests
+  cover new/changed/gone; nothing unbounded is written to disk.
+
+### P5. Tier-2 semantic entailment (measurement-gated; the biggest remaining SOTA gap)
+
+- Why: numeric consistency closes laundering for digit-bearing values; digitless values
+  (yes/no, categorical, names) still rely on CoVe with the same model that extracted. The 2026
+  frontier fix is a cross-encoder entailment scorer.
+- Where: new `services/org-control/src/org_control/research/entail.py`; called from
+  `chain_of_verification` (replace or augment the LLM check per claim); models served by
+  Ollama on CPU.
+- How: pull `qwen3-embedding:0.6b` (chunk selection, dedup) and run `bge-reranker-v2-m3`
+  (568M cross-encoder) as the claim-vs-quote entailment scorer. Both run CPU-side so
+  `qwen3:8b` stays GPU-resident (no-thrash rule). Wire as: score = reranker(claim sentence,
+  quote); below threshold -> downgrade to Unknown. Add settings
+  `research_entail_enabled=false` (default off until measured) and
+  `research_entail_threshold`. Gate ON only after P3's suite shows a measured improvement on
+  this machine; record numbers in `docs/research-notes.md`.
+- Done means: eval shows grounding-rate improvement with entailment on vs off; latency cost
+  documented; defaults flipped only on a win.
+
+### P6. Tier-3 Reason-in-Documents condensation (no new weights, big small-model lever)
+
+- Why: pages are hard-truncated at 12k chars (`extract.py::_DOC_TEXT_FOR_MODEL`); on real
+  listing pages the relevant span is often past the nav/banner boilerplate, so fields land
+  Unknown for reachability reasons, not truth reasons (Search-o1's core insight).
+- Where: `research/extract.py`, optionally a new `research/condense.py`.
+- How (two stages, cheapest first): (1) deterministic pre-filter: split page text into
+  paragraphs, keep paragraphs containing any spec field name, digit, or currency mark, up to
+  the 12k budget, preserving order (covers most listing pages with zero model cost);
+  (2) optional model condensation pass behind `research_condense_enabled` for pages that are
+  still too long: one schema-constrained call returning the relevant spans verbatim (verbatim
+  is required so quotes still substring-match the ORIGINAL page text; always guard against the
+  original `FetchedDoc.text`, never the condensate).
+- Done means: a golden long-page test where the rent appears after 12k chars now verifies;
+  quotes still validate against original text; eval shows no grounding regression.
+
+### P7. Prompt optimization in the eval harness (DSPy-style, bounded)
+
+- Why: "the system prompts itself to be the best" currently means per-run spec compilation;
+  the offline half (optimize the stage prompts against the golden suite) is unbuilt.
+- Where: extend `model_eval` (`graph/model_eval.py` + suites) with a prompt-variant dimension;
+  candidate prompts for `_EXTRACT_SYSTEM`, `_COVE_SYSTEM`, `_ENRICH_SYSTEM` live as named
+  variants; winners proposed as draft routing/prompt changes through the existing approval
+  spine (never auto-applied; the agent must not edit its own grounding rules).
+- Done means: harness can score 2+ variants of the extractor prompt on the P3 suite and emit a
+  draft proposal artifact; documented in `docs/research-notes.md`.
+
+### P8. account_create step_up executor (capability the owner approved, human-gated)
+
+- Why: owner approved gated signup; the policy tier exists (`policies.py` allows proposal at
+  `human` approval) but there is no executor, so approval leads nowhere.
+- Where: `actions.py` executor branch for `account_create`; reuse the supervised
+  `browser_workflow` machinery for the actual steps.
+- How: an approved `account_create` action holds target site + a workflow payload of bounded
+  steps; execution requires the human token (already enforced for approval), runs through the
+  browser worker, and NEVER fills credentials from anywhere but operator-provided env-local
+  values referenced by name (e.g. payload says `username_env: RENTAL_SITE_USER`); raw secrets
+  never enter payloads, audit, or prompts (existing redaction patterns). No CAPTCHA solving:
+  if a CAPTCHA blocks, fail with a clear message for the human to complete manually.
+- Done means: policy tests for propose/approve/execute paths; an executor test with a fake
+  browser; secret-shaped payloads rejected (reuse `contains_secret_like_text`).
+
+### P9. Prove schema-constrained decoding actually reaches Ollama through LiteLLM
+
+- Why: audit finding F9: the code sends OpenAI-style `response_format={"type":"json_schema"}`
+  to LiteLLM; whether LiteLLM translates that to Ollama's `format` field is version-dependent
+  and currently unverified. If it silently degrades, we still parse defensively, but the
+  schema guarantee claimed in the design doc would be a hint only.
+- Where: live smoke (needs Ollama + LiteLLM up): one real `propose_records` call with a
+  deliberately schema-hostile prompt; inspect LiteLLM logs/`infra/litellm_config.yaml`.
+- How: if translation does not happen, set `research_schema_constrained` to keep emitting the
+  schema AND inline the schema in the system prompt as fallback (Ollama's guidance for the
+  Qwen3.5+ adherence issue), or call Ollama's native `/api/chat` `format` field through a
+  LiteLLM passthrough param. Record the verdict in `docs/research-notes.md`.
+- Done means: a documented live test result; config adjusted accordingly.
+
+### P10. Live end-to-end smoke and PR
+
+- Why: everything above is proven offline; the final proof is one real run.
+- How: Docker up (`scripts/verify.ps1`), Ollama with `qwen3:8b`, then either
+  `POST /v1/research/run {"topic": "..."}` on `127.0.0.1:8000` or `/org research ...` from
+  Telegram. Verify: every returned link resolves, every quoted value appears on its page,
+  Unknowns are genuinely absent from sources, timings recorded. Then open the PR to `main`
+  with the handoff template: status, verification evidence (test counts, smoke output),
+  blockers, next action. Do not push to main directly.
+
+### P11. Test depth still worth adding (from the audit's test-rigor reviewer)
+
+- A multi-round pipeline test where round 1 verifies too few and round 2's targeted queries
+  surface a new page (locks the corrective-loop contract; currently only single-round paths
+  are end-to-end tested).
+- An N-of-M honest-coverage test (e.g. target 5, verify 3, 4 unverifiable: exact lists, no
+  padding).
+- Property-based tests (hypothesis) for `parse_budget` and `normalize_url`.
+- A `dry_run=true` route test and an executor-failure ledger test for `research_run`
+  (the except boundary in `actions.py`).
+- Fix the stale comment in `models.py::FetchedDoc._bound_text` claiming spacing is preserved
+  (redaction collapses whitespace; matching is whitespace-insensitive so behavior is correct,
+  the comment is not).
+
+### P12. Known accepted limitations (documented on purpose, revisit later)
+
+- Multi-record pages skip self-consistency voting (sample alignment across k samples is
+  ambiguous); the guard remains the only filter there. A future fix is aligning records across
+  samples by primary numeric anchor (e.g. address digits) before voting.
+- Cross-source corroboration (two records from different domains describing the same entity
+  merge and boost) needs entity resolution; do it after P5's embeddings land (cluster by
+  embedding similarity + numeric anchors). Until then `single_source` flags are structural.
+- `support_score` is an uncalibrated ratio; treat it as ordering, not probability (fix with
+  P3 data: calibrate thresholds against measured precision).
+- JS-heavy portals (Realtor.ca, Zillow) may return thin content to the browser worker; the
+  honest behavior is Unknown fields and a coverage note. Per-site adapters or operator-provided
+  logins (P8) are the path to better coverage; do not weaken egress or evade bot checks.
+
+## 4. SOTA reference set (verified June 2026)
+
+- Deep research agents survey: arXiv:2506.18096; autonomous research agents: arXiv:2508.12752.
+- Search-o1 Reason-in-Documents (EMNLP 2025): arXiv:2501.05366. Adopt inference patterns, not
+  RL training (Search-R1 needs training we cannot run locally).
+- CRAG (corrective retrieval), Self-RAG (reflection), Chain-of-Verification: combined
+  grounding + verification + guardrails drives the large measured hallucination reductions.
+- SelfCheckGPT-style self-consistency: disagreement across samples as hallucination signal.
+- Structured outputs: Ollama compiles JSON Schema to an FSM via XGrammar (100% schema-valid,
+  not 100% accurate; always pair with app-level validation). Watch the Qwen3.5/3.6 adherence
+  issue; prompt-inline fallback if needed.
+- Local retrieval stack: Qwen3-Embedding-0.6B (MTEB-leading at size), bge-reranker-v2-m3
+  (568M cross-encoder, 8k ctx) as CPU-side entailment/rerank.
+- Prompt optimization: DSPy (MIPRO/OPRO), APE, self-refine; treat prompts as measured
+  artifacts inside the eval harness.
+
+## 5. Status discipline
+
+When you complete an item: mark it here (change "OPEN" context, add the commit hash and the
+locking test names), keep `docs/phase2y-grounded-deep-research.md` section 13 in sync, run the
+full suite, and leave PR-quality handoff notes. When you discover a new defect: add it to the
+ledger in section 2 with its severity, fix, and test, in the same format. This file is the
+single source of truth for Slice 2Y progress.
