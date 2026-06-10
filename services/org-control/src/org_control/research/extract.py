@@ -57,7 +57,40 @@ _EXTRACT_SYSTEM = (
 )
 
 
-def _llm_extract(doc: FetchedDoc, spec: ResearchSpec, llm: LLMClient, settings: Settings) -> dict | None:
+def _extraction_schema(spec: ResearchSpec) -> dict:
+    """Build a JSON Schema so Ollama/XGrammar constrains the model to valid field objects.
+
+    Grammar-constrained decoding guarantees the shape (field -> {value, quote}); the grounding
+    guard still decides whether each quoted value is actually supported. Schema-valid is a strong
+    hint, not a trusted contract (2026 structured-output guidance).
+    """
+
+    field_object = {
+        "type": "object",
+        "properties": {"value": {"type": "string"}, "quote": {"type": "string"}},
+        "required": ["value", "quote"],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "field_extraction",
+            "schema": {
+                "type": "object",
+                "properties": {field.name: field_object for field in spec.fields},
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _response_format(spec: ResearchSpec, settings: Settings) -> dict:
+    if settings.research_schema_constrained and spec.fields:
+        return _extraction_schema(spec)
+    return {"type": "json_object"}
+
+
+def _llm_extract_once(doc: FetchedDoc, spec: ResearchSpec, llm: LLMClient, settings: Settings) -> dict | None:
     if settings.model_mode == "stub":
         return None
     field_names = ", ".join(field.name for field in spec.fields)
@@ -72,7 +105,7 @@ def _llm_extract(doc: FetchedDoc, spec: ResearchSpec, llm: LLMClient, settings: 
             system=_EXTRACT_SYSTEM,
             prompt=prompt,
             model=settings.default_model,
-            response_format={"type": "json_object"},
+            response_format=_response_format(spec, settings),
         )
     except Exception:
         return None
@@ -87,6 +120,46 @@ def _llm_extract(doc: FetchedDoc, spec: ResearchSpec, llm: LLMClient, settings: 
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _vote(extractions: list[dict], spec: ResearchSpec) -> dict:
+    """Self-consistency: keep a field only when a majority of samples agree on its value.
+
+    Disagreement across samples is a hallucination signal, so unstable fields are dropped before
+    the guard runs. With one sample this is a passthrough, so it is safe by default.
+    """
+
+    needed = (len(extractions) // 2) + 1
+    merged: dict[str, dict] = {}
+    for field in spec.fields:
+        counts: dict[str, int] = {}
+        examples: dict[str, dict] = {}
+        for extraction in extractions:
+            item = extraction.get(field.name)
+            value = item.get("value") if isinstance(item, dict) else None
+            if not value:
+                continue
+            key = " ".join(str(value).split()).casefold()
+            counts[key] = counts.get(key, 0) + 1
+            examples.setdefault(key, {"value": str(value), "quote": str(item.get("quote", ""))})
+        if not counts:
+            continue
+        best_key, best_count = max(counts.items(), key=lambda kv: kv[1])
+        if best_count >= needed:
+            merged[field.name] = examples[best_key]
+    return merged
+
+
+def _llm_extract(doc: FetchedDoc, spec: ResearchSpec, llm: LLMClient, settings: Settings) -> dict | None:
+    samples = max(1, settings.research_extract_samples)
+    extractions = [
+        extraction
+        for extraction in (_llm_extract_once(doc, spec, llm, settings) for _ in range(samples))
+        if extraction
+    ]
+    if not extractions:
+        return None
+    return _vote(extractions, spec)
 
 
 def propose_record(

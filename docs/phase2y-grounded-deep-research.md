@@ -85,6 +85,55 @@ local single-GPU deployment.
   framing (DSPy-style) so the "prompt itself" instruction becomes a measured optimization inside
   the existing `model_eval` harness, not an unbounded self-modification.
 
+## 3.1 Bleeding-edge SOTA hardening within 8 GB (2026)
+
+State of the art is only useful if it fits the one 8 GB GPU and stays free and local. The
+techniques below are the current frontier (2026) for exactly that intersection. Each is tiered
+by VRAM cost and gated by the measurement loop in `docs/model-strategy.md`: it ships only on a
+measured improvement on the real machine, recorded in `docs/research-notes.md`.
+
+Tier 1, zero extra VRAM (pure reliability, implemented):
+
+- Grammar-constrained structured decoding. Ollama compiles a JSON Schema into an FSM and masks
+  invalid tokens at sampling time (XGrammar), giving 100 percent schema-valid output. The
+  literature is explicit that schema-valid is not the same as accurate, so this is a strong hint,
+  not a contract. That is precisely the "extractor proposes, guard disposes" split: the model is
+  constrained to emit well-formed field/quote objects, and the grounding guard remains the
+  semantic validator. The spec compiler and extractor pass a JSON Schema rather than a loose
+  `json_object`, with a settings toggle to fall back to `json_object` if a future model regresses
+  on schema adherence.
+- Self-consistency (SelfCheckGPT-style). The extractor is sampled k times; a field value is
+  accepted only if a majority of samples agree on it. Disagreement across samples is a strong
+  hallucination signal, so unstable fields are dropped to `Unknown` before the guard even runs.
+  This trades compute for accuracy, which is the user's stated preference (quality over speed),
+  and costs no extra VRAM.
+
+Tier 2, small models that coexist on CPU (semantic grounding, designed, measurement-gated):
+
+- Local embeddings: `Qwen3-Embedding-0.6B` (MTEB-leading at its size, instruction-aware, same
+  family as the `qwen3:8b` workhorse). Used to select the most query-relevant chunks of a long
+  page to feed the extractor, and to dedupe and cluster candidate records.
+- Cross-encoder reranker / NLI: `bge-reranker-v2-m3` (568M, 8k context) used as an entailment
+  scorer in verification. This upgrades CRAG/CoVe from substring-only grounding to semantic
+  entailment: a quote can be present yet not actually support the stated value, and the reranker
+  scores claim-versus-evidence support directly. Pairwise entailment is bounded to the top
+  records' required fields so it stays cheap.
+- Placement decision: embeddings and the reranker run on CPU (the per-run volume is tens of pages,
+  not millions), which keeps the 8B fully GPU-resident and preserves the no-thrash rule from
+  `docs/model-strategy.md`. They are pulled and benchmarked by the `model_eval` harness before
+  becoming a default.
+
+Tier 3, inference pattern, no new model (designed):
+
+- Reason-in-Documents (Search-o1). Before extraction, condense each fetched page to only the spans
+  relevant to the spec fields, reducing the noise and hallucination surface a small model has to
+  reason over. This is the single biggest small-model quality lever that needs no extra weights.
+
+What stays out of scope, on purpose: RL-trained search agents (Search-R1) need large-scale
+training we cannot run locally; we adopt their inference-time patterns (interleaved reason and
+search, reflection) but not their training. Model selection across all tiers stays a measured
+decision, never a static guess.
+
 ## 4. Architecture: the pipeline
 
 A new `research` department in `org-control`, orchestrated by a LangGraph runner that reuses the
