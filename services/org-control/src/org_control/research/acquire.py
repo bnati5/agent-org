@@ -88,6 +88,62 @@ def extract_source_date(text: str) -> str:
     return iso.group(1) if iso else ""
 
 
+_LINK_PATH_BLOCKLIST = (
+    "login",
+    "signin",
+    "signup",
+    "register",
+    "account",
+    "help",
+    "terms",
+    "privacy",
+    "policy",
+    "contact",
+    "about",
+    "careers",
+    "cookie",
+    "/search",
+)
+
+
+def _detail_links(raw_links: object, page_url: str, cap: int) -> list[str]:
+    """Pick same-site links that look like per-result detail pages, not navigation.
+
+    Aggregator index pages (the normal output of a web search for listings) name their
+    detail pages with deeper, id-bearing paths. Following those is how a run gets from
+    "33 candidates on index pages, nothing verifiable" to pages that actually state rent,
+    address, and amenities.
+    """
+
+    base_host = normalize_url(page_url).split("/", 1)[0].split("?", 1)[0]
+    base_depth = normalize_url(page_url).count("/")
+    picked: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(raw_links, list):
+        return picked
+    for item in raw_links:
+        url = str(item.get("url", "")).strip() if isinstance(item, dict) else str(item or "").strip()
+        key = normalize_url(url)
+        if not key or key in seen:
+            continue
+        host = key.split("/", 1)[0].split("?", 1)[0]
+        if host != base_host:
+            continue
+        path = key[len(host):]
+        lowered = path.casefold()
+        if any(token in lowered for token in _LINK_PATH_BLOCKLIST):
+            continue
+        deeper = key.count("/") > base_depth
+        has_id = any(ch.isdigit() for ch in path)
+        if not (deeper or has_id):
+            continue
+        seen.add(key)
+        picked.append(url)
+        if len(picked) >= cap:
+            break
+    return picked
+
+
 @dataclass
 class WebAcquisition:
     settings: Settings
@@ -95,14 +151,29 @@ class WebAcquisition:
     browser: BrowserExecutor
     now: datetime | None = None
 
+    def __post_init__(self) -> None:
+        # Detail links discovered on fetched index pages, drained by the next search round.
+        self._link_pool: list[str] = []
+        self._pooled_seen: set[str] = set()
+
     def _now_iso(self) -> str:
         return (self.now or datetime.now(UTC)).isoformat()
 
     def search_fn(self, subqueries: list[SubQuery]) -> list[str]:
-        """Run each sub-query through SearXNG and return deduped public candidate URLs."""
+        """Return candidate URLs: discovered detail links first, then SearXNG results.
+
+        Detail pages harvested from already-fetched index pages are the highest-value
+        candidates a corrective round can fetch, so they drain ahead of new searches.
+        """
 
         urls: list[str] = []
         seen: set[str] = set()
+        while self._link_pool and len(urls) < self.settings.research_max_fetches:
+            url = self._link_pool.pop(0)
+            key = normalize_url(url)
+            if key and key not in seen:
+                seen.add(key)
+                urls.append(url)
         per_query = self.settings.search_max_results
         for subquery in subqueries[: self.settings.research_max_subqueries]:
             try:
@@ -134,6 +205,11 @@ class WebAcquisition:
             if not text.strip() or page_is_blocked(text):
                 continue
             final_url = str(data.get("final_url") or url)
+            for link in _detail_links(data.get("links"), final_url, cap=8):
+                link_key = normalize_url(link)
+                if link_key and link_key not in self._pooled_seen:
+                    self._pooled_seen.add(link_key)
+                    self._link_pool.append(link)
             docs.append(
                 FetchedDoc(
                     url=final_url,

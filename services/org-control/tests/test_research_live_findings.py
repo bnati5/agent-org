@@ -111,3 +111,83 @@ def test_fetch_fn_drops_blocked_pages():
         ["https://blocked.example/page", "https://ok.example/listing"]
     )
     assert [doc.url for doc in docs] == ["https://ok.example/listing"]
+
+
+# --- finding: index pages dead-end without link-following ----------------------------
+
+
+def test_detail_links_picks_same_site_id_bearing_paths():
+    from org_control.research.acquire import _detail_links
+
+    links = [
+        {"text": "Unit A", "url": "https://kijiji.example/v-apartments/toronto/2bed-gym/1700273001"},
+        {"text": "Sign in", "url": "https://kijiji.example/login"},
+        {"text": "Help", "url": "https://kijiji.example/help/contact"},
+        {"text": "Other site", "url": "https://elsewhere.example/listing/99"},
+        {"text": "Unit B", "url": "https://kijiji.example/v-apartments/toronto/condo-ac/1700273002"},
+    ]
+    picked = _detail_links(links, "https://kijiji.example/b-apartments/toronto/c37", cap=8)
+    assert picked == [
+        "https://kijiji.example/v-apartments/toronto/2bed-gym/1700273001",
+        "https://kijiji.example/v-apartments/toronto/condo-ac/1700273002",
+    ]
+
+
+def test_acquisition_follows_index_links_in_the_next_round():
+    index_doc = {
+        "markdown": "Apartments For Rent in Toronto. Many listings.",
+        "final_url": "https://kijiji.example/b-apartments/toronto/c37",
+        "links": [
+            {"text": "Unit A", "url": "https://kijiji.example/v-apartments/toronto/unit-a/111"},
+        ],
+    }
+    detail_doc = {
+        "markdown": "Unit A: 9 Real St.\nRent is $2,300 per month.\nPosted 2026-06-01.",
+        "final_url": "https://kijiji.example/v-apartments/toronto/unit-a/111",
+        "links": [],
+    }
+
+    class TwoLevelBrowser:
+        def extract_public_url(self, url: str, include_screenshot: bool = False):
+            return detail_doc if "v-apartments" in url else index_doc
+
+    class IndexOnlySearch:
+        def search_web(self, query: str, limit: int = 5):
+            return {
+                "query": query,
+                "results": [{"url": "https://kijiji.example/b-apartments/toronto/c37", "title": "idx", "content": ""}],
+                "truncated": False,
+                "filtered_count": 0,
+            }
+
+    from org_control.research.planner import SubQuery
+
+    acquisition = WebAcquisition(
+        settings=Settings(), search=IndexOnlySearch(), browser=TwoLevelBrowser(), now=NOW
+    )
+    round1_urls = acquisition.search_fn([SubQuery(query="rentals toronto")])
+    acquisition.fetch_fn(round1_urls)  # fetches the index page, harvesting its detail link
+    round2_urls = acquisition.search_fn([SubQuery(query="rentals toronto")])
+    # The harvested detail page leads round 2, ahead of repeated search results.
+    assert round2_urls[0] == "https://kijiji.example/v-apartments/toronto/unit-a/111"
+    docs = acquisition.fetch_fn([round2_urls[0]])
+    assert "Rent is $2,300 per month" in docs[0].text
+
+
+# --- finding: enrichment invented meta required fields --------------------------------
+
+
+def test_meta_fields_are_dropped_from_enriched_specs():
+    from org_control.research.spec import _coerce_fields
+
+    fields = _coerce_fields(
+        [
+            {"name": "rent", "required": True},
+            {"name": "verification_status", "required": True},
+            {"name": "listing_url"},
+            "confidence score",
+            {"name": "address", "required": True},
+        ]
+    )
+    names = [field.name for field in fields]
+    assert names == ["rent", "address"]

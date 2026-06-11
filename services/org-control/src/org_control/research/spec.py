@@ -249,17 +249,43 @@ def _baseline_spec(request: str, settings: Settings) -> ResearchSpec:
     return spec.model_copy(update={"task_system_prompt": _render_task_prompt(spec)})
 
 
+# Process/meta fields a source page can never state. Observed live 2026-06-10: enrichment
+# marked "verification_status" required, making verification impossible by construction.
+_META_FIELD_TOKENS = {
+    "verification",
+    "verified",
+    "status",
+    "score",
+    "rank",
+    "ranking",
+    "recommendation",
+    "source",
+    "link",
+    "url",
+    "confidence",
+}
+
+
+def _is_meta_field(name: str) -> bool:
+    tokens = set(re.split(r"[\s_\-]+", name.casefold()))
+    return bool(tokens & _META_FIELD_TOKENS)
+
+
 def _coerce_fields(raw: object) -> list[FieldSpec]:
     fields: list[FieldSpec] = []
     if not isinstance(raw, list):
         return fields
     for item in raw[:40]:
         if isinstance(item, str):
-            fields.append(FieldSpec(name=item))
+            if not _is_meta_field(item):
+                fields.append(FieldSpec(name=item))
         elif isinstance(item, dict) and item.get("name"):
+            name = str(item.get("name"))
+            if _is_meta_field(name):
+                continue
             fields.append(
                 FieldSpec(
-                    name=str(item.get("name")),
+                    name=name,
                     description=str(item.get("description", "")),
                     required=bool(item.get("required", False)),
                     unknown_ok=bool(item.get("unknown_ok", True)),
