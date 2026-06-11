@@ -21,6 +21,7 @@ from org_control.model_eval_suites import (
     EvalTask,
     available_roles,
     run_checks,
+    task_response_format,
 )
 
 
@@ -191,7 +192,7 @@ class ModelEvalRunner:
                     system=task.system,
                     prompt=task.prompt,
                     model=model,
-                    response_format={"type": "json_object"} if task.wants_json else None,
+                    response_format=task_response_format(task),
                 )
                 elapsed = int((time.perf_counter() - start) * 1000)
                 total_ms += elapsed

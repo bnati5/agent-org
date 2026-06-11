@@ -129,7 +129,7 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   boundary test), hardened research_worker prompt. Tests: `tests/test_research_autoroute.py`
   (14 tests).
 
-### P3. Grounding-rate golden eval suite (the measurement gate Tier 2 depends on)
+### P3. Grounding-rate golden eval suite. STATUS: DONE 2026-06-10 (suite + checks run the real guard; eval-fidelity fix threads the production schema into the harness; first baseline on qwen3:8b recorded in research-notes: no_fabrication 100%, grounding_records 100%, grounding_recall 50%. Tests: test_research_grounding_eval.py)
 
 - Why: the design gates Tier-2/3 adoption on measured improvement, but `model_eval_suites.py`
   has no research-grounding suite, so the gate cannot fire (audit finding F12).

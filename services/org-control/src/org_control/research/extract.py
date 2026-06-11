@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from org_control.config import Settings
 from org_control.llm import LLMClient
@@ -167,6 +168,30 @@ def _response_format(spec: ResearchSpec, settings: Settings) -> dict:
     return {"type": "json_object"}
 
 
+def _loads_lenient(content: str) -> dict | None:
+    """Parse model JSON, tolerating trailing junk if grammar constraint ever degrades.
+
+    Production normally uses XGrammar-constrained decoding (valid by construction), but a future
+    model or a provider hiccup can append stray brackets or prose after an otherwise-valid object.
+    Try the strict parse, then the largest object that ends at a brace, shrinking from the right.
+    A genuine internal mis-nesting yields None and the page is dropped honestly. Defense in depth
+    only; the grounding guard still validates every quote.
+    """
+
+    start = content.find("{")
+    if start == -1:
+        return None
+    brace_ends = [index for index, ch in enumerate(content) if ch == "}" and index > start]
+    for end in reversed(brace_ends):
+        try:
+            parsed = json.loads(content[start : end + 1])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def _normalize_extraction(parsed: dict) -> list[dict]:
     """Accept both {"records": [...]} and a legacy flat field mapping as one record."""
 
@@ -201,14 +226,7 @@ def _llm_extract_once(
         return None
     if result.model_used.startswith("stub/"):
         return None
-    start = result.content.find("{")
-    end = result.content.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        parsed = json.loads(result.content[start : end + 1])
-    except json.JSONDecodeError:
-        return None
+    parsed = _loads_lenient(result.content)
     if not isinstance(parsed, dict):
         return None
     return _normalize_extraction(parsed)
@@ -225,13 +243,20 @@ def _field_item(record: dict, name: str) -> dict | None:
 
 
 def _vote(samples: list[list[dict]], spec: ResearchSpec) -> list[dict]:
-    """Self-consistency vote across k extraction samples.
+    """Recall-first consensus across k extraction samples.
 
-    Voting aligns cleanly when every sample sees the page as a single record (the common
-    detail-page case): a field survives only when a majority of samples agree on its value,
-    and ALL agreeing samples' quotes are kept as candidates so a verifiable quote can win.
-    For multi-record pages, sample alignment is ambiguous, so the sample with the most
-    records is used as-is and the guard remains the only filter (documented limitation).
+    The deterministic grounding guard downstream already guarantees precision (a value survives
+    only with a real page quote and consistent numbers), and the measured eval showed
+    no_fabrication saturated at 100 percent while recall was the bottleneck. So requiring a
+    MAJORITY before a field is even proposed was costing recall to buy precision the guard
+    already provides. Instead: a field is proposed if ANY sample produced it (union over
+    fields), agreement picks the value when samples disagree (plurality, the self-consistency
+    signal), and all candidate quotes for the winning value are kept so the best-verifying quote
+    wins at the guard. The guard remains the only thing that can promote a claim to quoted, so
+    this cannot add fabrication beyond the guard's existing allowance.
+
+    For multi-record pages, sample alignment is ambiguous, so the sample with the most records
+    is used as-is and the guard remains the only filter (documented limitation, continuation P12).
     """
 
     if not samples:
@@ -242,7 +267,6 @@ def _vote(samples: list[list[dict]], spec: ResearchSpec) -> list[dict]:
     flat = [sample[0] for sample in samples if sample]
     if not flat:
         return []
-    needed = (len(flat) // 2) + 1
     merged: dict[str, dict] = {}
     for field in spec.fields:
         counts: dict[str, int] = {}
@@ -261,8 +285,16 @@ def _vote(samples: list[list[dict]], spec: ResearchSpec) -> list[dict]:
                 quotes.setdefault(key, []).append(quote)
         if not counts:
             continue
-        best_key, best_count = max(counts.items(), key=lambda kv: kv[1])
-        if best_count >= needed:
+        best_key = max(counts, key=lambda key: counts[key])
+        best_count = counts[best_key]
+        # Recover omissions (one consistent value seen in some samples, absent in others), but
+        # still reject genuine disagreement (multiple distinct values with no majority). The
+        # first is a recall problem the guard already de-risks; the second is the model being
+        # unsure, where self-consistency precision still matters (especially for digitless
+        # values the numeric guard cannot check).
+        only_one_value = len(counts) == 1
+        has_majority = best_count * 2 > len(flat)
+        if only_one_value or has_majority:
             merged[field.name] = {"value": values[best_key], "quotes": quotes.get(best_key, [])}
     return [merged] if merged else []
 

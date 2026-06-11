@@ -105,3 +105,32 @@ def test_single_sample_is_a_passthrough():
     )
     assert record.field_map()["gym"].value == "Excellent"
     assert len(llm.calls) == 1
+
+
+def _sample_omit(fields: dict) -> str:
+    return json.dumps({k: {"value": v, "quote": q} for k, (v, q) in fields.items()})
+
+
+def test_omitted_field_seen_once_is_recovered():
+    """Recall fix: a field with one consistent value, omitted in other samples, is kept."""
+
+    rent_q = "Rent is $2,650 per month"
+    llm = SequenceLLM([
+        _sample_omit({"rent": ("$2,650", rent_q), "ac": ("Yes", "central air conditioning")}),
+        _sample_omit({"rent": ("$2,650", rent_q)}),  # ac omitted
+        _sample_omit({"rent": ("$2,650", rent_q)}),  # ac omitted
+    ])
+    spec = ResearchSpec(
+        objective="x", entity="rental",
+        fields=[FieldSpec(name="rent"), FieldSpec(name="ac")],
+    )
+    doc = FetchedDoc(
+        url="https://s.example/1",
+        text="Rent is $2,650 per month. Central air conditioning included.",
+        fetched_at="2026-06-09T00:00:00Z",
+    )
+    record = propose_record(doc, spec, llm=llm, settings=Settings(model_mode="live", research_extract_samples=3))
+    fields = record.field_map()
+    # ac appeared in only one sample but with one consistent value: recovered, not dropped.
+    assert fields["ac"].value == "Yes"
+    assert fields["rent"].value == "$2,650"
