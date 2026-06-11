@@ -471,3 +471,14 @@ one sample, costing recall to buy precision the guard already provides. The next
 experiment is union-over-samples extraction (accept any field that survives the guard in any
 sample), which cannot add fabrication beyond the guard's existing allowance but should lift
 recall. Re-measure on this suite before adopting.
+
+Recall fix applied (extraction consensus, 2026-06-10): the k-sample vote no longer requires a
+majority before a field is proposed. It now distinguishes omission from disagreement: a field
+seen with one consistent value (omitted in other samples) is recovered, while genuinely
+conflicting values with no majority are still dropped. This recovers the omission case, which is
+the measured recall bottleneck, without weakening precision where the numeric guard cannot help
+(digitless conflicting values still need a majority). Proven by unit test
+test_omitted_field_seen_once_is_recovered; the disagreement-drops behavior is preserved by
+test_self_consistency_keeps_agreed_fields_and_drops_unstable_ones. Note: the grounding eval is
+single-shot so it does not exercise the pipeline vote; a pipeline-level recall eval (run
+propose_records over k samples against the golden pages) is the follow-up to quantify the gain.
