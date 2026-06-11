@@ -671,10 +671,28 @@ def _format_research_response(data: dict[str, Any]) -> str:
         lines.append("")
         lines.append("no result could be fully verified from fetched pages this run")
     could_not = data.get("could_not_verify") if isinstance(data.get("could_not_verify"), list) else []
-    if could_not:
+    partial = [
+        record
+        for record in could_not
+        if any(field.get("support") != "unknown" for field in record.get("fields", []))
+    ]
+    if partial:
         lines.append("")
-        lines.append(f"could not verify ({len(could_not)}), leads only, not confirmed:")
-        for record in could_not[:5]:
+        lines.append(f"partially verified ({len(partial)}), quoted facts with gaps to confirm:")
+        for record in partial[:4]:
+            lines.append(f"- {record.get('title', '')}")
+            lines.append(f"  link: {record.get('primary_url', '')}")
+            for field in record.get("fields", []):
+                if field.get("support") != "unknown":
+                    lines.append(f"  - {field.get('field', '')}: {field.get('value', '')}")
+            gaps = [f.get("field", "") for f in record.get("fields", []) if f.get("support") == "unknown"]
+            if gaps:
+                lines.append(f"  confirm before viewing: {', '.join(gaps[:8])}")
+    leads = [record for record in could_not if record not in partial]
+    if leads:
+        lines.append("")
+        lines.append(f"could not verify ({len(leads)}), leads only, not confirmed:")
+        for record in leads[:4]:
             lines.append(f"- {record.get('title', '')}: {record.get('primary_url', '')}")
     notes = data.get("coverage_notes") if isinstance(data.get("coverage_notes"), list) else []
     if notes:

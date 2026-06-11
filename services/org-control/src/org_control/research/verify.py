@@ -139,6 +139,26 @@ def verdict_for(record: EvidenceRecord, *, min_support: float) -> tuple[Verdict,
     return "verified", notes
 
 
+def _record_fingerprint(record: EvidenceRecord) -> str:
+    """Identity for dedupe: the quoted facts plus the source host.
+
+    The same listing routinely appears as a multi-record row on an index page AND as its own
+    detail page; presenting it twice reads as padding. Until embedding-based entity
+    resolution lands (continuation P5/P12), identical quoted field/value sets from one host
+    are one result.
+    """
+
+    from org_control.research.grounding import normalize_url
+
+    host = normalize_url(record.primary_url).split("/", 1)[0].split("?", 1)[0]
+    quoted = sorted(
+        (claim.field, " ".join(claim.value.split()).casefold())
+        for claim in record.fields
+        if claim.support != "unknown"
+    )
+    return json.dumps([host, quoted])
+
+
 def verify_records(
     records: list[EvidenceRecord], *, settings: Settings | None = None
 ) -> list[VerifiedRecord]:
@@ -156,4 +176,14 @@ def verify_records(
             )
         )
     verified.sort(key=lambda item: item.rank_score, reverse=True)
-    return verified
+
+    deduped: list[VerifiedRecord] = []
+    seen: set[str] = set()
+    for item in verified:
+        fingerprint = _record_fingerprint(item.record)
+        has_support = any(claim.support != "unknown" for claim in item.record.fields)
+        if has_support and fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        deduped.append(item)
+    return deduped

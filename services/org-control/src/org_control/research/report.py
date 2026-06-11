@@ -127,10 +127,34 @@ def format_report_text(payload: dict) -> str:
             "Nothing is invented to fill the gap."
         )
     could_not = payload.get("could_not_verify") if isinstance(payload.get("could_not_verify"), list) else []
-    if could_not:
+    partial = [
+        record
+        for record in could_not
+        if any(field.get("support") != "unknown" for field in record.get("fields", []))
+    ]
+    if partial:
         lines.append("")
-        lines.append(f"Could not verify ({len(could_not)}), leads only, not confirmed:")
-        for record in could_not[:5]:
+        lines.append(
+            f"Partially verified ({len(partial)}), real pages with quoted facts but gaps to confirm:"
+        )
+        for record in partial[:5]:
+            lines.append(f"- {record.get('title', '')}")
+            lines.append(f"  link: {record.get('primary_url', '')}")
+            for field in record.get("fields", []):
+                if field.get("support") != "unknown":
+                    lines.append(f"  - {field.get('field', '')}: {field.get('value', '')}")
+            gaps = [
+                field.get("field", "")
+                for field in record.get("fields", [])
+                if field.get("support") == "unknown"
+            ]
+            if gaps:
+                lines.append(f"  confirm before viewing: {', '.join(gaps[:8])}")
+    leads = [record for record in could_not if record not in partial]
+    if leads:
+        lines.append("")
+        lines.append(f"Could not verify ({len(leads)}), leads only, not confirmed:")
+        for record in leads[:5]:
             lines.append(f"- {record.get('title', '')}: {record.get('primary_url', '')}")
     for key, label in (("coverage_notes", "Coverage:"), ("questions_for_user", "Questions for you:")):
         items = payload.get(key) if isinstance(payload.get(key), list) else []

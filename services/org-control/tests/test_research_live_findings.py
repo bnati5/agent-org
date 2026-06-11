@@ -191,3 +191,66 @@ def test_meta_fields_are_dropped_from_enriched_specs():
     )
     names = [field.name for field in fields]
     assert names == ["rent", "address"]
+
+
+# --- finding: same listing surfaced 3x (index multi-record + detail page) -------------
+
+
+def test_duplicate_listings_are_deduped_across_index_and_detail():
+    from org_control.research import verify_records
+
+    def _rec(record_id: str, url: str) -> EvidenceRecord:
+        return EvidenceRecord(
+            record_id=record_id,
+            primary_url=url,
+            support_score=0.5,
+            fields=[
+                FieldClaim(field="rent", value="$2,299.00", support="quoted",
+                           quote="Rent is $2,299.00", source_url=url),
+                FieldClaim(field="bedrooms", value="2", support="quoted",
+                           quote="2 bedrooms", source_url=url),
+                FieldClaim(field="gym", value="Unknown", support="unknown"),
+            ],
+        )
+
+    index_row = _rec("idx-1", "https://kijiji.example/b-apartments/toronto/c37")
+    detail_page = _rec("det-1", "https://kijiji.example/v-apartments/toronto/unit/111")
+    other = _rec("other", "https://kijiji.example/v-apartments/toronto/unit/222")
+    other.fields[0] = FieldClaim(field="rent", value="$2,500", support="quoted",
+                                 quote="Rent is $2,500", source_url=other.primary_url)
+
+    results = verify_records([index_row, detail_page, other], settings=Settings())
+    assert len(results) == 2  # identical quoted facts on one host collapse to one result
+
+
+def test_format_report_text_surfaces_partially_verified_records():
+    from org_control.research.report import format_report_text
+
+    payload = {
+        "objective": "find rentals",
+        "verified": [],
+        "could_not_verify": [
+            {
+                "title": "Two Bedroom at 9 Real St",
+                "primary_url": "https://kijiji.example/v-apartments/unit/111",
+                "fields": [
+                    {"field": "rent", "value": "$2,299.00", "support": "quoted"},
+                    {"field": "bedrooms", "value": "2", "support": "quoted"},
+                    {"field": "gym", "value": "Unknown", "support": "unknown"},
+                    {"field": "air_conditioning", "value": "Unknown", "support": "unknown"},
+                ],
+            },
+            {
+                "title": "Thin index page",
+                "primary_url": "https://portal.example/search",
+                "fields": [],
+            },
+        ],
+        "coverage_notes": [],
+        "questions_for_user": [],
+    }
+    text = format_report_text(payload)
+    assert "Partially verified (1)" in text
+    assert "rent: $2,299.00" in text
+    assert "confirm before viewing: gym, air_conditioning" in text
+    assert "Could not verify (1)" in text  # the thin page stays a bare lead
