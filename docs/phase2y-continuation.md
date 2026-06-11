@@ -76,6 +76,7 @@ their fixes, each locked by a named regression test in
 | 18 | LIVE finding: quoted-"Unknown" laundering. A bot-block page earned "verified" off five fields whose value was literally "Unknown" with a real page quote; digitless values pass numeric consistency, so support hit 100% (critical) | `value_is_unknownish` in `grounding.py`: absent-meaning values (`Unknown`, `N/A`, `not specified`, ...) earn no support in `_ground_claim` and are never proposed by the extractor | `test_quoted_unknown_values_earn_no_support_and_cannot_verify` (in `test_research_live_findings.py`) |
 | 19 | LIVE finding: anti-bot interstitials entered the evidence set as sources (high) | `page_is_blocked` in `acquire.py` (precise block phrases over the page head); `fetch_fn` drops blocked pages so the honest result is a coverage gap | `test_page_is_blocked_detects_interstitials_not_listings`, `test_fetch_fn_drops_blocked_pages` |
 | 20 | LIVE finding: client timeouts shorter than a real run. A grounded run measured 1017s while the Hermes research timeout was 600s and the free-form org-request cap 120s (medium) | Plugin `RESEARCH_TIMEOUT_SECONDS` raised to 1800s; `_timeout_seconds` env cap raised to 1800 so autorouted free-form research can finish | covered by the plugin timeout assertion in `test_hermes_plugin.py` |
+| 21 | FetchedDoc text was newline-flattened by `audit.redact_text`, breaking paragraph-level logic (titles came out as mashed sentences live) and contradicting the validator comment (medium) | `models.FetchedDoc._bound_text` now redacts via `SECRET_PATTERNS` directly, preserving line structure | `test_fetched_doc_preserves_newlines_for_paragraph_logic` (in `test_research_quality_depth.py`) |
 
 ## 3. OPEN work items, in priority order
 
@@ -174,7 +175,7 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: eval shows grounding-rate improvement with entailment on vs off; latency cost
   documented; defaults flipped only on a win.
 
-### P6. Tier-3 Reason-in-Documents condensation (no new weights, big small-model lever)
+### P6. Tier-3 Reason-in-Documents condensation. STATUS: stage 1 DONE 2026-06-10 (deterministic relevance selection in `extract.select_relevant_text`, tested incl. end-to-end past-12k verification; stage 2 model condensation remains optional)
 
 - Why: pages are hard-truncated at 12k chars (`extract.py::_DOC_TEXT_FOR_MODEL`); on real
   listing pages the relevant span is often past the nav/banner boilerplate, so fields land
@@ -216,7 +217,7 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: policy tests for propose/approve/execute paths; an executor test with a fake
   browser; secret-shaped payloads rejected (reuse `contains_secret_like_text`).
 
-### P9. Prove schema-constrained decoding actually reaches Ollama through LiteLLM
+### P9. Prove schema-constrained decoding actually reaches Ollama through LiteLLM. STATUS: DONE 2026-06-10 (live probe through the deployed LiteLLM to qwen3:8b returned exactly schema-shaped records[].field.{value,quote} JSON; the grammar constraint is engaged, not silently degraded)
 
 - Why: audit finding F9: the code sends OpenAI-style `response_format={"type":"json_schema"}`
   to LiteLLM; whether LiteLLM translates that to Ollama's `format` field is version-dependent
@@ -255,7 +256,7 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   with the handoff template: status, verification evidence (test counts, smoke output),
   blockers, next action. Do not push to main directly.
 
-### P11. Test depth still worth adding (from the audit's test-rigor reviewer)
+### P11. Test depth still worth adding. STATUS: mostly DONE 2026-06-10 (multi-round corrective test with targeted-query assertion, honest N-of-M coverage test, research_run dry-run and redacted executor-failure ledger tests, newline-preservation regression, all in `test_research_quality_depth.py`; property-based budget/URL tests remain open)
 
 - A multi-round pipeline test where round 1 verifies too few and round 2's targeted queries
   surface a new page (locks the corrective-loop contract; currently only single-round paths

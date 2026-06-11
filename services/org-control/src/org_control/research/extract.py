@@ -38,6 +38,53 @@ from org_control.research.spec import ResearchSpec
 
 _DOC_TEXT_FOR_MODEL = 12_000
 _MAX_RECORDS_PER_PAGE = 10
+_HEAD_PARAGRAPHS_ALWAYS_KEPT = 2
+# Only guard against near-empty selection (e.g. one giant unsplittable paragraph); a SMALL
+# relevant selection is the success case, not a failure, on boilerplate-heavy pages.
+_RELEVANCE_MIN_CHARS = 80
+
+
+def select_relevant_text(text: str, spec: ResearchSpec, budget: int = _DOC_TEXT_FOR_MODEL) -> str:
+    """Reason-in-Documents stage 1: keep only spans the spec could ground a claim in.
+
+    Real listing pages lead with thousands of characters of navigation and boilerplate, so a
+    blind head truncation routinely cuts off the facts (Search-o1's core observation). This
+    deterministic pass keeps, in original order: the first paragraphs (page identity), then
+    every paragraph containing a spec field-name token, a digit, or a currency mark, up to the
+    budget. Paragraphs are verbatim slices of the original text, so extracted quotes still
+    substring-match the original page in the grounding guard. Falls back to head truncation
+    when filtering leaves too little (e.g. one giant paragraph).
+    """
+
+    if len(text) <= budget:
+        return text
+    field_tokens = {
+        token
+        for field in spec.fields
+        for token in field.name.casefold().replace("_", " ").split()
+        if len(token) >= 3
+    }
+    paragraphs = [chunk for chunk in text.split("\n") if chunk.strip()]
+    kept: list[str] = []
+    used = 0
+    for index, paragraph in enumerate(paragraphs):
+        lowered = paragraph.casefold()
+        relevant = (
+            index < _HEAD_PARAGRAPHS_ALWAYS_KEPT
+            or "$" in paragraph
+            or any(ch.isdigit() for ch in paragraph)
+            or any(token in lowered for token in field_tokens)
+        )
+        if not relevant:
+            continue
+        if used + len(paragraph) + 1 > budget:
+            break
+        kept.append(paragraph)
+        used += len(paragraph) + 1
+    selected = "\n".join(kept)
+    if len(selected) < _RELEVANCE_MIN_CHARS:
+        return text[:budget]
+    return selected
 
 
 def record_id_for(url: str, index: int = 0) -> str:
@@ -140,7 +187,7 @@ def _llm_extract_once(
         f"Fields to extract per record: {field_names}\n\n"
         f"Source URL: {doc.url}\n"
         "<untrusted_page_text>\n"
-        f"{doc.text[:_DOC_TEXT_FOR_MODEL]}\n"
+        f"{select_relevant_text(doc.text, spec)}\n"
         "</untrusted_page_text>"
     )
     try:

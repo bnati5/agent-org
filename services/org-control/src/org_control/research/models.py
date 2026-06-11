@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from org_control.audit import redact_text
+from org_control.audit import SECRET_PATTERNS, redact_text
 
 Support = Literal["quoted", "inferred", "unknown"]
 """How well a field value is supported.
@@ -145,8 +145,12 @@ class FetchedDoc(BaseModel):
     @field_validator("text")
     @classmethod
     def _bound_text(cls, value: str) -> str:
-        # Redact and bound but preserve internal spacing for substring matching.
-        text = redact_text(str(value or ""))
+        # Redact secrets WITHOUT collapsing whitespace: line structure drives paragraph-level
+        # relevance selection and page titles, and quote matching is whitespace-insensitive
+        # anyway. (audit.redact_text flattens newlines, which broke both.)
+        text = str(value or "")
+        for pattern in SECRET_PATTERNS:
+            text = pattern.sub("[redacted]", text)
         text = "".join(ch for ch in text if ch == "\n" or ch == "\t" or ord(ch) >= 0x20)
         if len(text) <= _TEXT_MAX:
             return text
