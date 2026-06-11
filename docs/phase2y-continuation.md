@@ -73,6 +73,9 @@ their fixes, each locked by a named regression test in
 | 15 | Hostile/malformed extractor JSON paths untested (medium) | Defensive normalization + fuzz tests | `test_extractor_survives_hostile_model_output` |
 | 16 | Injection-in-page never tested end to end (medium) | Delimited untrusted page text + simulated obedient-model test proving the guard catches the poisoned value | `test_injected_page_instructions_cannot_produce_verified_fabrications` |
 | 17 | Design doc roadmap was stale vs code (low) | Doc updated; this file is the living ledger | n/a |
+| 18 | LIVE finding: quoted-"Unknown" laundering. A bot-block page earned "verified" off five fields whose value was literally "Unknown" with a real page quote; digitless values pass numeric consistency, so support hit 100% (critical) | `value_is_unknownish` in `grounding.py`: absent-meaning values (`Unknown`, `N/A`, `not specified`, ...) earn no support in `_ground_claim` and are never proposed by the extractor | `test_quoted_unknown_values_earn_no_support_and_cannot_verify` (in `test_research_live_findings.py`) |
+| 19 | LIVE finding: anti-bot interstitials entered the evidence set as sources (high) | `page_is_blocked` in `acquire.py` (precise block phrases over the page head); `fetch_fn` drops blocked pages so the honest result is a coverage gap | `test_page_is_blocked_detects_interstitials_not_listings`, `test_fetch_fn_drops_blocked_pages` |
+| 20 | LIVE finding: client timeouts shorter than a real run. A grounded run measured 1017s while the Hermes research timeout was 600s and the free-form org-request cap 120s (medium) | Plugin `RESEARCH_TIMEOUT_SECONDS` raised to 1800s; `_timeout_seconds` env cap raised to 1800 so autorouted free-form research can finish | covered by the plugin timeout assertion in `test_hermes_plugin.py` |
 
 ## 3. OPEN work items, in priority order
 
@@ -237,6 +240,12 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   `ORG_CONTROL_MODEL_MODE=stub`, so org-control had NEVER made a real model call. The local
   `.env` files were flipped to `live` (qwen3:8b is pulled) and the container recreated; a live
   smoke with real extraction is the remaining proof, then the PR.
+- Second live smoke (real qwen3:8b): HTTP 200 in 1017s, 2 rounds, 15 pages fetched, 30
+  candidate records extracted (multi-record extraction works live), zero invented listings.
+  It exposed ledger findings 18-20 (quoted-Unknown laundering, bot-block pages as evidence,
+  client timeouts), all fixed with regression tests. Remaining for P10: redeploy with the
+  fixes, one clean re-smoke, reinstall the Hermes plugin in WSL2 so Telegram gets
+  `/org research` and the 1800s timeouts, then open the PR.
 
 - Why: everything above is proven offline; the final proof is one real run.
 - How: Docker up (`scripts/verify.ps1`), Ollama with `qwen3:8b`, then either

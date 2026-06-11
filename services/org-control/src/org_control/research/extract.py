@@ -26,7 +26,7 @@ import json
 
 from org_control.config import Settings
 from org_control.llm import LLMClient
-from org_control.research.grounding import quote_supported_by
+from org_control.research.grounding import quote_supported_by, value_is_unknownish
 from org_control.research.models import (
     UNKNOWN_VALUE,
     EvidenceRecord,
@@ -170,6 +170,9 @@ def _llm_extract_once(
 def _field_item(record: dict, name: str) -> dict | None:
     item = record.get(name)
     if isinstance(item, dict) and str(item.get("value", "")).strip():
+        if value_is_unknownish(str(item.get("value", ""))):
+            # "Unknown"/"N/A" as a value means the page did not state it; propose nothing.
+            return None
         return item
     return None
 
@@ -244,7 +247,11 @@ def _claims_from_extraction(extracted: dict, spec: ResearchSpec, doc: FetchedDoc
     claims: list[FieldClaim] = []
     for field in spec.fields:
         item = extracted.get(field.name)
-        if isinstance(item, dict) and str(item.get("value", "")).strip():
+        if (
+            isinstance(item, dict)
+            and str(item.get("value", "")).strip()
+            and not value_is_unknownish(str(item.get("value", "")))
+        ):
             raw_quotes = item.get("quotes")
             if isinstance(raw_quotes, list):
                 quote = _best_quote([str(candidate) for candidate in raw_quotes if candidate], doc)

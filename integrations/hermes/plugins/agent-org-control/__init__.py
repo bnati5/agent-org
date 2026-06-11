@@ -32,7 +32,8 @@ SAFE_RESEARCH_FIELD_LIMIT = 30
 SAFE_RESEARCH_VALUE_LIMIT = 300
 SAFE_RESEARCH_NOTE_LIMIT = 280
 SAFE_RESEARCH_LIST_LIMIT = 8
-RESEARCH_TIMEOUT_SECONDS = 600.0
+# A grounded run on the local 8 GB workhorse measured ~17 minutes; quality over speed.
+RESEARCH_TIMEOUT_SECONDS = 1800.0
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -79,9 +80,11 @@ def _org_control_url() -> str:
 
 
 def _timeout_seconds() -> float:
+    # Cap allows research-shaped free-form requests, which org-control may autoroute through
+    # the slow grounded pipeline, to finish; the default stays snappy for ordinary commands.
     raw_value = _env("AGENT_ORG_CONTROL_TIMEOUT_SECONDS", "30")
     try:
-        return max(1.0, min(float(raw_value), 120.0))
+        return max(1.0, min(float(raw_value), 1800.0))
     except ValueError:
         return 30.0
 

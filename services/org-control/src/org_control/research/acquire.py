@@ -37,6 +37,35 @@ _MONTHS = {
 }
 
 
+_BLOCK_PHRASES = (
+    "your request cannot be processed",
+    "request has been blocked",
+    "access denied",
+    "verify you are human",
+    "verify that you are human",
+    "are you a robot",
+    "unusual traffic",
+    "enable javascript and cookies",
+    "attention required! | cloudflare",
+    "pardon our interruption",
+    "captcha",
+)
+
+
+def page_is_blocked(text: str) -> bool:
+    """Detect anti-bot interstitials so they never become evidence.
+
+    Observed live 2026-06-10: a CAPREIT block page ("Sorry <ip>, your request cannot be
+    processed") was fetched as if it were a listing page. Block pages lead with their message,
+    so only the head of the text is checked, with precise phrases to avoid false positives on
+    real listing content. The honest response to a blocked source is a coverage gap, never a
+    record.
+    """
+
+    head = " ".join(str(text or "")[:2_000].split()).casefold()
+    return any(phrase in head for phrase in _BLOCK_PHRASES)
+
+
 def extract_source_date(text: str) -> str:
     """Best-effort, deterministic source date from page text.
 
@@ -102,7 +131,7 @@ class WebAcquisition:
             except BrowserExecutionError:
                 continue
             text = str(data.get("markdown") or data.get("text") or "")
-            if not text.strip():
+            if not text.strip() or page_is_blocked(text):
                 continue
             final_url = str(data.get("final_url") or url)
             docs.append(

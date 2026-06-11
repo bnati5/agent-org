@@ -108,6 +108,28 @@ def quote_supported_by(quote: str, text: str, min_chars: int = DEFAULT_MIN_QUOTE
 
 _DIGIT_GROUP = re.compile(r"\d[\d,.]*")
 
+# Values that MEAN absent. A model that emits these as the value with a real page quote must
+# not earn quoted support for them (observed live 2026-06-10: a bot-block page got "verified"
+# off five quoted Unknowns).
+UNKNOWNISH_VALUES = {
+    "unknown",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "not specified",
+    "not stated",
+    "not available",
+    "unavailable",
+    "not listed",
+    "not mentioned",
+    "",
+}
+
+
+def value_is_unknownish(value: str) -> bool:
+    return " ".join(str(value or "").split()).casefold() in UNKNOWNISH_VALUES
+
 
 def value_consistent_with_quote(value: str, quote: str) -> bool:
     """Deterministic entailment proxy: every number in the value must appear in the quote.
@@ -182,6 +204,9 @@ class GuardResult:
 
 
 def _ground_claim(claim: FieldClaim, evidence: EvidenceSet, guard: GroundingGuard) -> FieldClaim:
+    if value_is_unknownish(claim.value):
+        # An absent value can never be supported evidence, no matter how real the quote is.
+        return claim.as_unknown()
     if claim.support == "quoted":
         doc = evidence.doc_for(claim.source_url)
         if doc is None or not quote_supported_by(claim.quote, doc.text, guard.min_quote_chars):

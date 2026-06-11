@@ -308,7 +308,8 @@ _ENRICH_SYSTEM = (
     "fields (array of {name, description, required, unknown_ok}), hard_constraints (string array), "
     "preferences (string array), scoring_rubric (array of {name, weight, description} with weights "
     "summing to ~1.0), source_allowlist (string array of site names), source_blocklist (string array). "
-    "Do not include prose. Do not invent budget numbers."
+    "Always copy every named city, neighborhood, intersection, or area from the request into "
+    "locations. Do not include prose. Do not invent budget numbers."
 )
 
 

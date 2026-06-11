@@ -26,7 +26,7 @@ from org_control.research.models import (
     Support,
     clamp_text,
 )
-from org_control.research.acquire import extract_source_date
+from org_control.research.acquire import extract_source_date, page_is_blocked
 from org_control.research.extract import propose_record, propose_records, record_id_for
 from org_control.research.pipeline import run_research
 from org_control.research.planner import ResearchPlan, SubQuery, build_plan
@@ -78,6 +78,7 @@ __all__ = [
     "propose_records",
     "record_id_for",
     "extract_source_date",
+    "page_is_blocked",
     "chain_of_verification",
     "ResearchReport",
     "Verdict",
