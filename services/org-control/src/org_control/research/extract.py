@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from org_control.config import Settings
 from org_control.llm import LLMClient
@@ -167,6 +168,30 @@ def _response_format(spec: ResearchSpec, settings: Settings) -> dict:
     return {"type": "json_object"}
 
 
+def _loads_lenient(content: str) -> dict | None:
+    """Parse model JSON, tolerating trailing junk if grammar constraint ever degrades.
+
+    Production normally uses XGrammar-constrained decoding (valid by construction), but a future
+    model or a provider hiccup can append stray brackets or prose after an otherwise-valid object.
+    Try the strict parse, then the largest object that ends at a brace, shrinking from the right.
+    A genuine internal mis-nesting yields None and the page is dropped honestly. Defense in depth
+    only; the grounding guard still validates every quote.
+    """
+
+    start = content.find("{")
+    if start == -1:
+        return None
+    brace_ends = [index for index, ch in enumerate(content) if ch == "}" and index > start]
+    for end in reversed(brace_ends):
+        try:
+            parsed = json.loads(content[start : end + 1])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def _normalize_extraction(parsed: dict) -> list[dict]:
     """Accept both {"records": [...]} and a legacy flat field mapping as one record."""
 
@@ -201,14 +226,7 @@ def _llm_extract_once(
         return None
     if result.model_used.startswith("stub/"):
         return None
-    start = result.content.find("{")
-    end = result.content.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        parsed = json.loads(result.content[start : end + 1])
-    except json.JSONDecodeError:
-        return None
+    parsed = _loads_lenient(result.content)
     if not isinstance(parsed, dict):
         return None
     return _normalize_extraction(parsed)

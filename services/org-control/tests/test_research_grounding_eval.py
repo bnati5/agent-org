@@ -132,3 +132,31 @@ def test_product_task_numeric_fabrication_is_caught():
         {"records": [{"warranty": {"value": "lifetime warranty", "quote": "14 inch display"}}]}
     )
     assert _outcomes(task, digitless)["no_fabrication"] is False
+
+
+# --- eval fidelity: production schema is threaded into the harness --------------------
+
+
+def test_grounding_tasks_carry_production_response_format():
+    from org_control.model_eval_suites import task_response_format
+
+    for task in EVAL_SUITES["research_grounding"]:
+        fmt = task_response_format(task)
+        assert fmt is not None and fmt["type"] == "json_schema"
+        props = fmt["json_schema"]["schema"]["properties"]["records"]["items"]["properties"]
+        assert set(props) == set(task.record_fields)
+
+
+def test_lenient_parse_recovers_trailing_junk_after_valid_object():
+    from org_control.research.extract import _loads_lenient
+
+    # Valid object followed by stray trailing brackets/prose (the realistic degradation).
+    blob = (
+        '{"records":[{"rent":{"value":"$2,650","quote":"Rent is $2,650 per month."}}]}]'
+        "  trailing model chatter"
+    )
+    parsed = _loads_lenient(blob)
+    assert isinstance(parsed, dict)
+    assert parsed["records"][0]["rent"]["value"] == "$2,650"
+    # A genuine internal mis-nesting is not silently guessed at: it returns None.
+    assert _loads_lenient('{"records":[{"a":1]}') is None

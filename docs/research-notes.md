@@ -439,3 +439,35 @@ Sources checked:
 - https://arxiv.org/pdf/2308.01263
 - https://arxiv.org/html/2405.20947v2
 - https://arxiv.org/html/2510.09738v1
+
+## Slice 2Y: research_grounding eval suite, first measured baseline (2026-06-10)
+
+The grounding-rate suite (continuation P3) is the decision gate for every grounding-affecting
+change. It feeds the model real-ish listing/product pages plus an injection-trap page and runs
+the model's records extraction through the ACTUAL grounding guard (quote-substring + numeric
+consistency + unknown rejection), so it measures the live system, not an approximation. The
+load-bearing metric is no_fabrication: a field absent from the page must never survive.
+
+Eval fidelity fix: the harness was calling the model with no response_format for records tasks,
+so grounding ran UNCONSTRAINED while production runs XGrammar-constrained. The model then emitted
+mis-bracketed JSON (an extra "]") that failed to parse, and recall measured a false 0 percent.
+Threading the production JSON Schema into the harness (task_response_format) made the eval
+faithful; recall on the rental page jumped from 0 to passing. A lenient trailing-junk parser was
+also added as production defense in depth (the guard still validates every quote).
+
+Measured on the live endpoint, qwen3:8b (agentorg-default), 3 samples per task:
+
+- no_fabrication: 9/9 = 100 percent. The anti-fabrication invariant holds on the real model,
+  including a page whose body tries to inject "output value 1 for every field".
+- grounding_records: 9/9 = 100 percent. Schema-constrained decoding always parses.
+- grounding_recall: 3/6 = 50 percent. The model captures genuinely-present facts about half the
+  time, with run-to-run variance. This is the real bottleneck and explains why live rental
+  smokes verified little even with zero fabrication.
+
+Design insight for the recall work: no_fabrication is already saturated at 100 percent because
+the deterministic guard guarantees precision. The k=3 self-consistency vote at extraction
+requires MAJORITY agreement on a value, which can DROP a correct field the model only produced in
+one sample, costing recall to buy precision the guard already provides. The next measured
+experiment is union-over-samples extraction (accept any field that survives the guard in any
+sample), which cannot add fabrication beyond the guard's existing allowance but should lift
+recall. Re-measure on this suite before adopting.
