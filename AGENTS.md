@@ -10,6 +10,7 @@ These instructions apply to the whole repository.
 - Do not add secrets to git.
 - Do not expose services publicly.
 - Bind local services to `127.0.0.1` unless a reviewed access plan says otherwise.
+- Start the Docker stack only from the canonical checkout. The compose project name is pinned to `agent-org`, so `docker compose up` from a temporary worktree silently takes over the running stack and re-points the `./runtime` bind mounts at the worktree, which breaks `org-control` with HTTP 500s once that worktree is cleaned. `scripts/verify.ps1` refuses this takeover unless `AGENT_ORG_ALLOW_STACK_TAKEOVER=1` is set; if you take the stack over deliberately, recreate it from the canonical checkout afterwards.
 - Write tests for every policy decision.
 - Keep orchestration, policy, audit, and model gateway code separated.
 - Avoid speculative features.
