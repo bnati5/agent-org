@@ -1,0 +1,236 @@
+"""Real acquisition adapters: bind the pipeline's injected I/O to live infrastructure.
+
+``run_research`` takes a ``search_fn`` and a ``fetch_fn``. In production those are backed by
+the SearXNG ``SearchExecutor`` (discovery) and the isolated browser-worker ``BrowserExecutor``
+(full-page extraction). This module is the only place the research pipeline touches the
+network, and it touches it only through those two already-hardened, public-only executors.
+
+Everything here is defensive: a failed search or a failed fetch drops that item and the run
+continues, because partial coverage with honest gaps is the designed behavior, not an error.
+The grounding guard downstream still validates every quote, so nothing acquired here can
+become an unverified claim.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from org_control.browser import BrowserExecutionError, BrowserExecutor
+from org_control.config import Settings
+from org_control.research.grounding import normalize_url
+from org_control.research.models import FetchedDoc
+from org_control.research.planner import SubQuery
+from org_control.search import SearchExecutionError, SearchExecutor
+
+_ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+_MONTH_DATE = re.compile(
+    r"\b(?:posted|updated|listed|published)(?:\s+on)?\s*:?\s*"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(\d{1,2}),?\s+(20\d{2})",
+    re.IGNORECASE,
+)
+_MONTHS = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+
+
+_BLOCK_PHRASES = (
+    "your request cannot be processed",
+    "request has been blocked",
+    "access denied",
+    "verify you are human",
+    "verify that you are human",
+    "are you a robot",
+    "unusual traffic",
+    "enable javascript and cookies",
+    "attention required! | cloudflare",
+    "pardon our interruption",
+    "captcha",
+)
+
+
+def page_is_blocked(text: str) -> bool:
+    """Detect anti-bot interstitials so they never become evidence.
+
+    Observed live 2026-06-10: a CAPREIT block page ("Sorry <ip>, your request cannot be
+    processed") was fetched as if it were a listing page. Block pages lead with their message,
+    so only the head of the text is checked, with precise phrases to avoid false positives on
+    real listing content. The honest response to a blocked source is a coverage gap, never a
+    record.
+    """
+
+    head = " ".join(str(text or "")[:2_000].split()).casefold()
+    return any(phrase in head for phrase in _BLOCK_PHRASES)
+
+
+def extract_source_date(text: str) -> str:
+    """Best-effort, deterministic source date from page text.
+
+    Prefers an explicitly labeled posted/updated date, then falls back to the first ISO date
+    on the page. Returns an ISO date string or "" so freshness can degrade honestly to
+    fetched_at when a page exposes no date at all.
+    """
+
+    sample = str(text or "")[:20_000]
+    labeled = _MONTH_DATE.search(sample)
+    if labeled:
+        month = _MONTHS[labeled.group(1).lower()]
+        day = int(labeled.group(2))
+        year = int(labeled.group(3))
+        try:
+            return datetime(year, month, day, tzinfo=UTC).date().isoformat()
+        except ValueError:
+            pass
+    iso = _ISO_DATE.search(sample)
+    return iso.group(1) if iso else ""
+
+
+_LINK_PATH_BLOCKLIST = (
+    "login",
+    "signin",
+    "signup",
+    "register",
+    "account",
+    "help",
+    "terms",
+    "privacy",
+    "policy",
+    "contact",
+    "about",
+    "careers",
+    "cookie",
+    "/search",
+)
+
+
+def _detail_links(raw_links: object, page_url: str, cap: int) -> list[str]:
+    """Pick same-site links that look like per-result detail pages, not navigation.
+
+    Aggregator index pages (the normal output of a web search for listings) name their
+    detail pages with deeper, id-bearing paths. Following those is how a run gets from
+    "33 candidates on index pages, nothing verifiable" to pages that actually state rent,
+    address, and amenities.
+    """
+
+    base_host = normalize_url(page_url).split("/", 1)[0].split("?", 1)[0]
+    base_depth = normalize_url(page_url).count("/")
+    picked: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(raw_links, list):
+        return picked
+    for item in raw_links:
+        url = str(item.get("url", "")).strip() if isinstance(item, dict) else str(item or "").strip()
+        key = normalize_url(url)
+        if not key or key in seen:
+            continue
+        host = key.split("/", 1)[0].split("?", 1)[0]
+        if host != base_host:
+            continue
+        path = key[len(host):]
+        lowered = path.casefold()
+        if any(token in lowered for token in _LINK_PATH_BLOCKLIST):
+            continue
+        deeper = key.count("/") > base_depth
+        has_id = any(ch.isdigit() for ch in path)
+        if not (deeper or has_id):
+            continue
+        seen.add(key)
+        picked.append(url)
+        if len(picked) >= cap:
+            break
+    return picked
+
+
+@dataclass
+class WebAcquisition:
+    settings: Settings
+    search: SearchExecutor
+    browser: BrowserExecutor
+    now: datetime | None = None
+
+    def __post_init__(self) -> None:
+        # Detail links discovered on fetched index pages, drained by the next search round.
+        self._link_pool: list[str] = []
+        self._pooled_seen: set[str] = set()
+
+    def _now_iso(self) -> str:
+        return (self.now or datetime.now(UTC)).isoformat()
+
+    def search_fn(self, subqueries: list[SubQuery]) -> list[str]:
+        """Return candidate URLs: discovered detail links first, then SearXNG results.
+
+        Detail pages harvested from already-fetched index pages are the highest-value
+        candidates a corrective round can fetch, so they drain ahead of new searches.
+        """
+
+        urls: list[str] = []
+        seen: set[str] = set()
+        while self._link_pool and len(urls) < self.settings.research_max_fetches:
+            url = self._link_pool.pop(0)
+            key = normalize_url(url)
+            if key and key not in seen:
+                seen.add(key)
+                urls.append(url)
+        per_query = self.settings.search_max_results
+        for subquery in subqueries[: self.settings.research_max_subqueries]:
+            try:
+                data = self.search.search_web(subquery.query, limit=per_query)
+            except SearchExecutionError:
+                continue
+            for result in data.get("results", []):
+                url = str(result.get("url", "")).strip()
+                key = normalize_url(url)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                urls.append(url)
+                if len(urls) >= self.settings.research_max_fetches:
+                    return urls
+        return urls
+
+    def fetch_fn(self, urls: list[str]) -> list[FetchedDoc]:
+        """Extract clean page text for each URL through the isolated browser worker."""
+
+        fetched_at = self._now_iso()
+        docs: list[FetchedDoc] = []
+        for url in urls[: self.settings.research_max_fetches]:
+            try:
+                data = self.browser.extract_public_url(url)
+            except BrowserExecutionError:
+                continue
+            text = str(data.get("markdown") or data.get("text") or "")
+            if not text.strip() or page_is_blocked(text):
+                continue
+            final_url = str(data.get("final_url") or url)
+            for link in _detail_links(data.get("links"), final_url, cap=8):
+                link_key = normalize_url(link)
+                if link_key and link_key not in self._pooled_seen:
+                    self._pooled_seen.add(link_key)
+                    self._link_pool.append(link)
+            docs.append(
+                FetchedDoc(
+                    url=final_url,
+                    text=text,
+                    fetched_at=fetched_at,
+                    source_date=extract_source_date(text),
+                )
+            )
+        return docs
+
+
+def build_web_acquisition(
+    settings: Settings,
+    *,
+    search: SearchExecutor | None = None,
+    browser: BrowserExecutor | None = None,
+    now: datetime | None = None,
+) -> WebAcquisition:
+    return WebAcquisition(
+        settings=settings,
+        search=search if search is not None else SearchExecutor(settings),
+        browser=browser if browser is not None else BrowserExecutor(settings),
+        now=now,
+    )

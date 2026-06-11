@@ -1390,3 +1390,110 @@ def test_full_propose_list_approve_execute_cycle(monkeypatch):
     assert any("propose" in u for u in call_log)
     assert any("approve" in u for u in call_log)
     assert any("execute" in u for u in call_log)
+
+
+_SAMPLE_RESEARCH_RESPONSE = {
+    "request_id": "req-research-1",
+    "action_id": "act-research-1",
+    "objective": "verified rentals near transit",
+    "entity": "rental listing",
+    "verified": [
+        {
+            "title": "Real Listing",
+            "primary_url": "https://realsite.example/listing/1",
+            "verdict": "verified",
+            "rank_score": 0.9,
+            "support_score": 0.8,
+            "freshness": "fresh",
+            "flags": [],
+            "fields": [
+                {"field": "rent", "value": "$2,500/month", "support": "quoted",
+                 "quote": "Rent is $2,500", "source_url": "https://realsite.example/listing/1",
+                 "source_date": "2026-06-01"},
+                {"field": "gym", "value": "Unknown", "support": "unknown",
+                 "quote": "", "source_url": "", "source_date": ""},
+            ],
+            "verification_notes": ["only one source backs this record"],
+        }
+    ],
+    "could_not_verify": [
+        {
+            "title": "Thin Portal Page",
+            "primary_url": "https://portal.example/search",
+            "verdict": "needs_verification",
+            "rank_score": 0.2,
+            "support_score": 0.0,
+            "freshness": "unknown",
+            "flags": ["no_quoted_fields"],
+            "fields": [],
+            "verification_notes": [],
+        }
+    ],
+    "provenance": ["https://realsite.example/listing/1", "https://portal.example/search"],
+    "coverage_notes": ["verified 1 of a target 3"],
+    "next_search_plan": [],
+    "questions_for_user": ["Several sources did not state: gym."],
+    "rounds_run": 2,
+}
+
+
+def test_org_research_command_posts_topic_and_formats_grounded_report(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_RESEARCH_RESPONSE)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    output = plugin._handle_org_command("research verified rentals near transit")
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/research/run"
+    assert captured["payload"]["topic"] == "verified rentals near transit"
+    assert captured["payload"]["source"] == "hermes_telegram"
+    # Long-running research uses its own extended timeout, not the default 30s.
+    assert captured["timeout"] == plugin.RESEARCH_TIMEOUT_SECONDS
+    # The verified listing, its real link, and the honest Unknown all reach the user.
+    assert "Real Listing" in output
+    assert "https://realsite.example/listing/1" in output
+    assert "rent: $2,500/month" in output
+    assert "gym: Unknown" in output
+    assert "could not verify" in output
+    assert "Thin Portal Page" in output
+
+
+def test_org_research_command_requires_topic(monkeypatch):
+    plugin = load_plugin()
+    output = plugin._handle_org_command("research")
+    assert "usage: /org research" in output
+
+
+def test_agentorg_research_tool_returns_safe_json(monkeypatch):
+    plugin = load_plugin()
+
+    def fake_urlopen(request, timeout):
+        return FakeResponse(_SAMPLE_RESEARCH_RESPONSE)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = json.loads(plugin._handle_agentorg_research({"topic": "verified rentals"}))
+
+    assert result["success"] is True
+    response = result["response"]
+    assert response["objective"] == "verified rentals near transit"
+    assert response["verified"][0]["primary_url"] == "https://realsite.example/listing/1"
+    assert response["verified"][0]["fields"][0]["value"] == "$2,500/month"
+    assert response["rounds_run"] == 2
+
+
+def test_telegram_tool_gate_allows_agentorg_research():
+    plugin = load_plugin()
+    decision = plugin._block_non_org_tools_in_telegram(
+        "agentorg_research", {}, platform="telegram"
+    )
+    assert decision is None

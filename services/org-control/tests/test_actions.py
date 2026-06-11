@@ -1053,18 +1053,21 @@ def test_payload_size_is_limited(tmp_path):
     app = create_app(_settings(tmp_path))
     client = TestClient(app)
 
-    response = client.post(
-        "/v1/actions/propose",
-        json={
-            "action_type": "browser_read",
-            "target": "agent-org://local-test-page",
-            "description": "Read test page.",
-            "risk": "low",
-            "payload": {"blob": "x" * 4_100},
-        },
-    )
+    def _propose(blob_size: int):
+        return client.post(
+            "/v1/actions/propose",
+            json={
+                "action_type": "browser_read",
+                "target": "agent-org://local-test-page",
+                "description": "Read test page.",
+                "risk": "low",
+                "payload": {"blob": "x" * blob_size},
+            },
+        )
 
-    assert response.status_code == 422
+    # 10k bounds ledger writes while letting a constraint-rich research brief travel intact.
+    assert _propose(10_100).status_code == 422
+    assert _propose(9_000).status_code == 200
 
 
 def test_approve_error_does_not_mutate_disk_state(tmp_path):

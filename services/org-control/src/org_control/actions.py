@@ -26,6 +26,7 @@ from org_control.models import (
     PolicyDecision,
 )
 from org_control.policies import evaluate_action_execution, evaluate_action_proposal
+from org_control.research import build_web_acquisition, report_payload, run_research
 from org_control.search import SearchExecutionError, SearchExecutor
 
 
@@ -42,6 +43,7 @@ ACTION_RISK = {
     "web_search": "low",
     "web_scrape": "low",
     "opportunity_scan": "low",
+    "research_run": "low",
     "daily_assist": "low",
     "maintenance_report": "low",
     "model_eval": "low",
@@ -455,6 +457,44 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "research_run":
+            if request.dry_run:
+                output = {"dry_run": True, "topic": action.target, "executor": "grounded_research"}
+            else:
+                try:
+                    acquisition = build_web_acquisition(
+                        self.settings, search=self.search, browser=self.browser
+                    )
+                    topic_full = action.payload.get("topic_full")
+                    research_request = (
+                        topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                    )
+                    report = run_research(
+                        research_request,
+                        search_fn=acquisition.search_fn,
+                        fetch_fn=acquisition.fetch_fn,
+                        llm=self.llm or LLMClient(self.settings),
+                        settings=self.settings,
+                    )
+                    output = report_payload(report)
+                except Exception as error:  # executor boundary: never let a run crash the API
+                    safe_reason = redact_text(str(error))[:240]
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": safe_reason},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=safe_reason,
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": safe_reason})
         elif action.action_type == "daily_assist":
             if request.dry_run:
                 output = {

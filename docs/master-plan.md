@@ -74,7 +74,7 @@ table. Every capability is an action type behind the ledger, never a free-form c
    proposals, one-context bounded browser steps, Control Room workflow building, and Hermes
    `/org workflow` plus `/org execute`. Persistent profiles and unattended account templates
    are intentionally deferred. See `docs/phase2d-browser-workflows.md`.
-6. NEXT Slice 2X: Measured model selection and collaboration upgrade. Make model choice a
+6. DONE Slice 2X: Measured model selection and collaboration upgrade. Make model choice a
    science instead of a static guess. Add a role-based eval harness (pairwise relative judging
    plus hard checks such as JSON-valid rate, format adherence, refusal rate, latency) as a typed
    `model_eval` action, per-call quality and latency telemetry beside the audit spine, and a
@@ -88,11 +88,19 @@ table. Every capability is an action type behind the ledger, never a free-form c
    high-risk 2E lab. The per-component plan and continuation contract for making every part of the
    org the best it can be lives in `docs/component-excellence.md`; the nightly R&D task and
    external tools follow it.
-7. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
+7. IN PROGRESS Slice 2Y: Grounded deep research department. Verification-first research where
+   every fact binds to a fetched source and a verbatim quote, unverifiable fields come back
+   Unknown, and freshness is first-class. Built after a Telegram run fabricated rental listings.
+   Core, action type, route, Telegram `/org research`, and a full adversarial-audit hardening
+   round are done (302 tests). Design: `docs/phase2y-grounded-deep-research.md`. Remaining work
+   with exact implementation instructions and acceptance criteria:
+   `docs/phase2y-continuation.md` (the Slice 2Y continuation contract; any agent should pick the
+   next OPEN item there).
+8. Slice 2E: OSS tool scout and sandboxed security lab. Discover public repos, shallow-clone
    into ignored quarantine, run read-only scanners in a network-isolated hardened worker, gate
    a developer patch at `step_up`. Scan-only first, patch-and-promote second. Never execute
    cloned code in `org-control`. Roadmap-flagged high risk; do not rush.
-8. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
+9. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
    paper-trading is allowed; real money movement stays `step_up`.
 
 ## How to add a department (the repeatable pattern)

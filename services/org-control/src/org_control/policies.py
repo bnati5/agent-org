@@ -96,6 +96,24 @@ def _valid_browser_workflow_payload(payload: dict) -> tuple[bool, str]:
     return True, "browser_workflow payload is valid"
 
 
+RESEARCH_TOPIC_MAX_CHARS = 8_000
+
+
+def _valid_research_topic_payload(payload: dict) -> tuple[bool, str]:
+    """The full research brief travels in the payload; the action target stays bounded."""
+
+    topic_full = payload.get("topic_full")
+    if topic_full is None:
+        return True, "research_run has no full topic payload"
+    if not isinstance(topic_full, str) or not topic_full.strip():
+        return False, "research_run topic_full must be a non-empty string"
+    if len(topic_full) > RESEARCH_TOPIC_MAX_CHARS:
+        return False, "research_run topic_full is too long"
+    if contains_secret_like_text(topic_full):
+        return False, "research_run topic_full appears to contain a secret"
+    return True, "research_run topic_full is bounded"
+
+
 def _valid_daily_payload(payload: dict) -> tuple[bool, str]:
     urls = payload.get("urls", [])
     if not isinstance(urls, list):
@@ -312,6 +330,26 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="opportunity scan composes auto-tier public reads and produces a report with no external writes",
         )
 
+    if request.action_type == "research_run":
+        query_safe, reason = query_is_safe(request.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        valid_topic, topic_reason = _valid_research_topic_payload(request.payload)
+        if not valid_topic:
+            return PolicyDecision(
+                allowed=False,
+                reason=topic_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="grounded research run composes auto-tier public search and reads and writes no external state",
+        )
+
     if request.action_type == "daily_assist":
         query_safe, reason = query_is_safe(request.target)
         if not query_safe:
@@ -454,6 +492,23 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
                 required_approval_level="org_control",
             )
         return PolicyDecision(allowed=True, reason="approved opportunity scan can execute the discovery department")
+
+    if action.action_type == "research_run":
+        query_safe, reason = query_is_safe(action.target)
+        if not query_safe:
+            return PolicyDecision(
+                allowed=False,
+                reason=reason,
+                required_approval_level="org_control",
+            )
+        valid_topic, topic_reason = _valid_research_topic_payload(action.payload)
+        if not valid_topic:
+            return PolicyDecision(
+                allowed=False,
+                reason=topic_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(allowed=True, reason="approved research run can execute the grounded research department")
 
     if action.action_type == "daily_assist":
         query_safe, reason = query_is_safe(action.target)

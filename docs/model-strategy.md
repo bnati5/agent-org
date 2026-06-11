@@ -107,3 +107,16 @@ Model selection is treated as a science, not a static guess. The mechanism is Sl
 
 This is how the org "picks the best model for each kind of work" and keeps doing so as new
 local models ship, without any change becoming an unreviewed automatic action.
+
+## Open challenger experiment: larger models via quantization and MoE offload
+
+Owner-approved direction (2026-06-10): explore whether a larger model at lower bits beats the
+resident `qwen3:8b` Q4 on our measured tasks. Hardware reality measured the same day: 8 GB
+VRAM (about 6.8 GB usable) and 48 GB system RAM (about 31 GB free), which makes a CPU-offloaded
+MoE the leading candidate (`qwen3-30b-a3b`: 30B total, 3.3B active, experts in RAM, attention
+on GPU), with a 14B dense at IQ3/Q3 as the second challenger. Q2-class dense quants and 32B+
+dense are rejected without testing (sub-3-bit quality crossover; unavoidable spill). The
+decision gate is the research-grounding eval suite, because low-bit quants degrade verbatim
+quote reproduction and schema adherence first, which generic benchmarks miss. The full
+experiment design, candidates, decision rule, and done-criteria live in
+`docs/phase2y-continuation.md` item P13.

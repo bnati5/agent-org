@@ -23,7 +23,12 @@ def build_workers(settings: Settings) -> dict[str, WorkerAgent]:
     return {
         "research_worker": WorkerAgent(
             name="research_worker",
-            system_prompt="You are a research worker. Return concise facts and constraints.",
+            system_prompt=(
+                "You are a research worker. Return concise facts and constraints. "
+                "Never assert external facts you cannot verify: do not invent links, addresses, "
+                "prices, listings, or current real-world data. Requests for live verified data "
+                "belong to the grounded research department; say so instead of guessing."
+            ),
             model=settings.default_model,
         ),
         "planning_worker": WorkerAgent(

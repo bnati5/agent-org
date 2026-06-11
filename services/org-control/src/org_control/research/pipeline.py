@@ -1,0 +1,181 @@
+"""The research pipeline: spec -> plan -> acquire -> guard -> verify -> report.
+
+This is the orchestrator. Acquisition I/O is injected as two callables so the whole pipeline
+runs and is tested offline:
+
+- ``search_fn(subqueries) -> list[str]``: return candidate URLs for a set of sub-queries.
+- ``fetch_fn(urls) -> list[FetchedDoc]``: fetch and extract page text for those URLs.
+
+In production (Phase 4) these are backed by the SearXNG ``SearchExecutor`` and the
+browser-worker extractor. Here the contract is all that matters: every record the pipeline
+emits has been through the grounding guard, so no fetched-but-unverified value and no
+invented URL can reach the report. The corrective loop re-acquires up to
+``research_max_rounds`` times while the verified count is short of the target and new
+evidence is still arriving.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+
+from org_control.config import Settings
+from org_control.llm import LLMClient
+from org_control.research.extract import propose_records
+from org_control.research.grounding import GroundingGuard, apply_grounding_guard, normalize_url
+from org_control.research.models import EvidenceRecord, EvidenceSet, FetchedDoc
+from org_control.research.planner import SubQuery, build_plan
+from org_control.research.report import ResearchReport, VerifiedRecord
+from org_control.research.spec import ResearchSpec, compile_spec
+from org_control.research.verify import chain_of_verification, verify_records
+
+SearchFn = Callable[[list[SubQuery]], list[str]]
+FetchFn = Callable[[list[str]], list[FetchedDoc]]
+
+
+def _unverified_required(verified: list[VerifiedRecord], spec: ResearchSpec) -> list[str]:
+    """Required fields that are Unknown in a majority of the best records."""
+
+    good = [item for item in verified if item.verdict == "verified"] or verified
+    if not good:
+        return spec.required_fields()
+    missing: list[str] = []
+    for name in spec.required_fields():
+        unknown = sum(
+            1
+            for item in good
+            if (item.record.field_map().get(name) is None or item.record.field_map()[name].support == "unknown")
+        )
+        if unknown * 2 > len(good):
+            missing.append(name)
+    return missing
+
+
+def _coverage_notes(verified: list[VerifiedRecord], spec: ResearchSpec, provenance_count: int) -> list[str]:
+    good = [item for item in verified if item.verdict == "verified"]
+    notes = [
+        f"verified {len(good)} of a target {spec.max_results}; "
+        f"{len(verified) - len(good)} candidates could not be verified from {provenance_count} fetched pages",
+    ]
+    missing = _unverified_required(verified, spec)
+    if missing:
+        notes.append("required fields often missing from sources: " + ", ".join(missing))
+    if not good:
+        notes.append(
+            "no result could be fully verified; treat the could-not-verify list as leads, not confirmed options"
+        )
+    return notes
+
+
+def _questions_for_user(verified: list[VerifiedRecord], spec: ResearchSpec) -> list[str]:
+    missing = _unverified_required(verified, spec)
+    questions: list[str] = []
+    if missing:
+        questions.append(
+            "Several sources did not state: "
+            + ", ".join(missing)
+            + ". Do you want me to open a supervised browser session (or use a login you provide) to confirm these?"
+        )
+    return questions
+
+
+def run_research(
+    request: str,
+    *,
+    search_fn: SearchFn,
+    fetch_fn: FetchFn,
+    llm: LLMClient | None = None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> ResearchReport:
+    settings = settings or Settings()
+    spec = compile_spec(request, llm=llm, settings=settings)
+    plan = build_plan(spec, settings=settings)
+    guard = GroundingGuard(freshness_max_age_days=spec.freshness_max_age_days)
+
+    blocklist = [token.lower() for token in spec.source_blocklist if token.strip()]
+
+    def _blocked(url: str) -> bool:
+        host = normalize_url(url).split("/", 1)[0].split("?", 1)[0]
+        return any(token in host for token in blocklist)
+
+    docs_by_url: dict[str, FetchedDoc] = {}
+    records_by_url: dict[str, list[EvidenceRecord]] = {}
+    subqueries = list(plan.subqueries)
+    verified: list[VerifiedRecord] = []
+    rounds_run = 0
+
+    for _ in range(settings.research_max_rounds):
+        rounds_run += 1
+        candidate_urls = list(dict.fromkeys(search_fn(subqueries)))
+        new_urls = [
+            url
+            for url in candidate_urls
+            if normalize_url(url) not in docs_by_url and not _blocked(url)
+        ]
+        fetched = fetch_fn(new_urls) if new_urls else []
+        added = False
+        for doc in fetched:
+            key = normalize_url(doc.url)
+            if key and key not in docs_by_url and not _blocked(doc.url):
+                docs_by_url[key] = doc
+                added = True
+
+        evidence = EvidenceSet(docs=list(docs_by_url.values()))
+        # Extract each page once and cache it; rounds re-guard cached records rather than
+        # re-calling the model on pages already seen (model calls are the scarce resource).
+        for key, doc in docs_by_url.items():
+            if key not in records_by_url:
+                records_by_url[key] = propose_records(doc, spec, llm=llm, settings=settings)
+        proposed = [record for records in records_by_url.values() for record in records]
+        guarded = apply_grounding_guard(
+            proposed, evidence, required_fields=spec.required_fields(), guard=guard, now=now
+        )
+        # Chain-of-verification: semantic check of each quoted claim against its own quote,
+        # then re-guard so any downgraded claims are re-scored deterministically.
+        cove_revised = chain_of_verification(
+            guarded.kept, llm=llm, settings=settings, required_fields=spec.required_fields()
+        )
+        if cove_revised is not guarded.kept:
+            guarded = apply_grounding_guard(
+                cove_revised, evidence, required_fields=spec.required_fields(), guard=guard, now=now
+            )
+        verified = verify_records(guarded.kept, settings=settings)
+
+        good = [item for item in verified if item.verdict == "verified"]
+        if len(good) >= spec.max_results:
+            break
+        if not added and rounds_run > 1:
+            # Corrective loop made no new evidence available; stop rather than spin.
+            break
+        # Corrective re-acquisition, CRAG-style: target the fields that are still missing
+        # with field-specific queries, plus the broad discover sweep as a fallback.
+        missing = _unverified_required(verified, spec)
+        targeted = [
+            SubQuery(
+                query=" ".join(part for part in (spec.entity, location, field_name) if part).strip(),
+                purpose="targeted",
+                location=location,
+                target_fields=[field_name],
+            )
+            for field_name in missing
+            for location in (spec.locations[:3] or [""])
+        ]
+        discover = [sq for sq in plan.subqueries if sq.purpose == "discover"]
+        subqueries = (targeted + discover)[: settings.research_max_subqueries] or plan.subqueries
+
+    good = [item for item in verified if item.verdict == "verified"][: spec.max_results]
+    could_not = [item for item in verified if item.verdict != "verified"]
+    provenance = [doc.url for doc in docs_by_url.values()]
+
+    return ResearchReport(
+        objective=spec.objective,
+        entity=spec.entity,
+        verified=good,
+        could_not_verify=could_not,
+        provenance=provenance,
+        coverage_notes=plan.notes + _coverage_notes(verified, spec, len(provenance)),
+        next_search_plan=[sq.query for sq in plan.subqueries[:8]],
+        questions_for_user=_questions_for_user(verified, spec),
+        rounds_run=rounds_run,
+    )

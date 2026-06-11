@@ -26,6 +26,7 @@ AuditEventType = Literal[
     "memory_recalled",
     "memory_written",
     "memory_rejected",
+    "research_autoroute",
 ]
 
 
@@ -324,6 +325,27 @@ class DailyAssistResponse(BaseModel):
     truncated: bool = False
 
 
+class ResearchRunRequest(BaseModel):
+    # Long enough for a constraint-rich brief; the policy target stays bounded separately.
+    topic: str = Field(min_length=1, max_length=8_000)
+    department: str = Field(default="research", min_length=1, max_length=128)
+    source: str = Field(default="api", min_length=1, max_length=128)
+
+
+class ResearchRunResponse(BaseModel):
+    request_id: str
+    action_id: str
+    objective: str
+    entity: str = "result"
+    verified: list[dict] = Field(default_factory=list)
+    could_not_verify: list[dict] = Field(default_factory=list)
+    provenance: list[str] = Field(default_factory=list)
+    coverage_notes: list[str] = Field(default_factory=list)
+    next_search_plan: list[str] = Field(default_factory=list)
+    questions_for_user: list[str] = Field(default_factory=list)
+    rounds_run: int = 0
+
+
 class OpportunityScanRequest(BaseModel):
     topic: str = Field(min_length=1, max_length=512)
     max_leads: int = Field(default=3, ge=1, le=8)
@@ -533,8 +555,10 @@ class ActionProposalRequest(BaseModel):
 
     @model_validator(mode="after")
     def payload_must_be_small(self):
+        # 10k bounds ledger writes while letting a constraint-rich research brief
+        # (research_run topic_full, capped at 8k by policy) travel intact.
         payload_size = len(str(self.payload))
-        if payload_size > 4_000:
+        if payload_size > 10_000:
             raise ValueError("action payload is too large")
         return self
 

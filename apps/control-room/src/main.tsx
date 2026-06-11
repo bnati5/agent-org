@@ -157,6 +157,41 @@ type OpportunityScanResult = {
   truncated: boolean;
 };
 
+type ResearchField = {
+  field: string;
+  value: string;
+  support: string;
+  quote: string;
+  source_url: string;
+  source_date: string;
+};
+
+type ResearchRecord = {
+  title: string;
+  primary_url: string;
+  verdict: string;
+  rank_score: number;
+  support_score: number;
+  freshness: string;
+  flags: string[];
+  fields: ResearchField[];
+  verification_notes: string[];
+};
+
+type ResearchRunResult = {
+  request_id: string;
+  action_id: string;
+  objective: string;
+  entity: string;
+  verified: ResearchRecord[];
+  could_not_verify: ResearchRecord[];
+  provenance: string[];
+  coverage_notes: string[];
+  next_search_plan: string[];
+  questions_for_user: string[];
+  rounds_run: number;
+};
+
 type DailyAssistResult = {
   request_id: string;
   action_id: string;
@@ -2398,6 +2433,143 @@ function DailyAssistantPanel({
   );
 }
 
+function ResearchPanel({
+  runs,
+  busy,
+  onRun,
+}: {
+  runs: ResearchRunResult[];
+  busy: boolean;
+  onRun: (topic: string) => void;
+}) {
+  const [topic, setTopic] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const selected = runs.find((run) => run.action_id === selectedId) || runs[0] || null;
+
+  function run() {
+    const next = topic.trim();
+    if (!next || busy) {
+      return;
+    }
+    onRun(next);
+    setTopic("");
+  }
+
+  return (
+    <MotionPanel className="simple-opportunity-panel" delay={0.12}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Grounded research</span>
+          <h2>Verified deep research</h2>
+        </div>
+        <Search size={19} />
+      </div>
+
+      <div className="opportunity-launch">
+        <textarea
+          value={topic}
+          onChange={(event) => setTopic(event.target.value)}
+          placeholder="Describe what to find and every constraint, e.g. a 2 bedroom rental near St Clair West with a real gym, AC, under $2,800"
+          aria-label="Research brief"
+          rows={3}
+        />
+        <button className="button primary" type="button" onClick={run} disabled={busy || !topic.trim()}>
+          <ShieldCheck size={16} />
+          {busy ? "Researching" : "Research"}
+        </button>
+      </div>
+
+      {busy && (
+        <div className="opportunity-scanning" aria-live="polite">
+          <Radio size={15} />
+          <span>Searching, fetching, and verifying sources. Slow on purpose: every fact must be quoted from a fetched page.</span>
+        </div>
+      )}
+
+      {runs.length === 0 ? (
+        <div className="empty-state compact">
+          No research runs yet. Results show only facts quoted from fetched pages; anything a source does not state comes
+          back as Unknown instead of a guess.
+        </div>
+      ) : (
+        <div className="outcome-layout">
+          <div className="outcome-list">
+            {runs.map((item) => (
+              <button
+                className={`outcome-row ${selected?.action_id === item.action_id ? "selected" : ""}`}
+                type="button"
+                key={item.action_id}
+                onClick={() => setSelectedId(item.action_id)}
+              >
+                <span className="status-pill executed">{item.verified.length} verified</span>
+                <strong>{summarizeText(item.objective, 70)}</strong>
+                <p>
+                  {item.provenance.length} pages fetched, {item.could_not_verify.length} could not be verified
+                </p>
+              </button>
+            ))}
+          </div>
+          {selected && (
+            <div className="outcome-detail">
+              <span className="status-pill executed">{selected.provenance.length} sources fetched</span>
+              <h3>{summarizeText(selected.objective, 110)}</h3>
+              {selected.verified.length === 0 && (
+                <p>
+                  No result could be fully verified this run. Nothing was invented to fill the gap; see the leads and
+                  coverage notes below.
+                </p>
+              )}
+              {selected.verified.map((record, index) => (
+                <div className="opportunity-candidate" key={`${selected.action_id}-ver-${index}`}>
+                  <div className="opportunity-candidate-head">
+                    <span className="opportunity-score">{Math.round(record.support_score * 100)}%</span>
+                    <strong>{summarizeText(record.title, 90)}</strong>
+                  </div>
+                  <p>
+                    <a href={record.primary_url} target="_blank" rel="noreferrer">
+                      {summarizeText(record.primary_url, 90)}
+                    </a>{" "}
+                    | freshness: {record.freshness}
+                  </p>
+                  <ul>
+                    {record.fields.map((field) => (
+                      <li key={`${selected.action_id}-ver-${index}-${field.field}`}>
+                        {field.field}: {summarizeText(field.value, 90)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+              {selected.could_not_verify.length > 0 && (
+                <details>
+                  <summary>Could not verify ({selected.could_not_verify.length}), leads only</summary>
+                  <ul>
+                    {selected.could_not_verify.slice(0, 6).map((record, index) => (
+                      <li key={`${selected.action_id}-unv-${index}`}>
+                        {summarizeText(record.title, 70)}{" "}
+                        <a href={record.primary_url} target="_blank" rel="noreferrer">
+                          {summarizeText(record.primary_url, 70)}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {selected.coverage_notes.length > 0 && (
+                <div className="opportunity-candidates">
+                  {selected.coverage_notes.map((note, index) => (
+                    <p key={`${selected.action_id}-note-${index}`}>{summarizeText(note, 170)}</p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
 function OpportunityPanel({
   scans,
   busy,
@@ -2801,6 +2973,8 @@ function App() {
   const [busyRequest, setBusyRequest] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
   const [opportunityScans, setOpportunityScans] = useState<OpportunityScanResult[]>([]);
+  const [researchRuns, setResearchRuns] = useState<ResearchRunResult[]>([]);
+  const [busyResearch, setBusyResearch] = useState(false);
   const [busyScan, setBusyScan] = useState(false);
   const [dailyAssistResults, setDailyAssistResults] = useState<DailyAssistResult[]>([]);
   const [busyDaily, setBusyDaily] = useState(false);
@@ -3009,6 +3183,25 @@ function App() {
       handleApiError(error);
     } finally {
       setBusyScan(false);
+    }
+  }
+
+  async function runResearch(topic: string) {
+    setBusyResearch(true);
+    try {
+      const result = await apiFetch<ResearchRunResult>("/research/run", {
+        method: "POST",
+        body: JSON.stringify({ topic: topic.trim(), department: "research", source: "control_room" }),
+      });
+      setResearchRuns((current) => [result, ...current].slice(0, 6));
+      setNotice(
+        `Grounded research verified ${result.verified.length} result(s) from ${result.provenance.length} fetched pages; ${result.could_not_verify.length} could not be verified.`,
+      );
+      await refreshActions();
+    } catch (error) {
+      handleApiError(error);
+    } finally {
+      setBusyResearch(false);
     }
   }
 
@@ -3276,6 +3469,7 @@ function App() {
             onSteer={(message) => void submitOrgRequest(message, false)}
             busyActionId={busyActionId}
           />
+          <ResearchPanel runs={researchRuns} busy={busyResearch} onRun={(topic) => void runResearch(topic)} />
           <OpportunityPanel
             scans={opportunityScans}
             busy={busyScan}

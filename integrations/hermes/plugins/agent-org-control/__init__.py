@@ -26,6 +26,14 @@ SAFE_MAINTENANCE_TEXT_LIMIT = 1200
 SAFE_MAINTENANCE_LIST_LIMIT = 5
 SAFE_WORKFLOW_TEXT_LIMIT = 1400
 SAFE_WORKFLOW_STEP_LIMIT = 8
+SAFE_RESEARCH_TOPIC_LIMIT = 8000
+SAFE_RESEARCH_RECORD_LIMIT = 10
+SAFE_RESEARCH_FIELD_LIMIT = 30
+SAFE_RESEARCH_VALUE_LIMIT = 300
+SAFE_RESEARCH_NOTE_LIMIT = 280
+SAFE_RESEARCH_LIST_LIMIT = 8
+# A grounded run on the local 8 GB workhorse measured ~17 minutes; quality over speed.
+RESEARCH_TIMEOUT_SECONDS = 1800.0
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -72,9 +80,11 @@ def _org_control_url() -> str:
 
 
 def _timeout_seconds() -> float:
+    # Cap allows research-shaped free-form requests, which org-control may autoroute through
+    # the slow grounded pipeline, to finish; the default stays snappy for ordinary commands.
     raw_value = _env("AGENT_ORG_CONTROL_TIMEOUT_SECONDS", "30")
     try:
-        return max(1.0, min(float(raw_value), 120.0))
+        return max(1.0, min(float(raw_value), 1800.0))
     except ValueError:
         return 30.0
 
@@ -109,7 +119,13 @@ def _safe_org_response(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _http_call(method: str, url: str, payload: dict | None = None, extra_headers: dict | None = None) -> dict:
+def _http_call(
+    method: str,
+    url: str,
+    payload: dict | None = None,
+    extra_headers: dict | None = None,
+    timeout: float | None = None,
+) -> dict:
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
     if body is not None:
@@ -121,7 +137,7 @@ def _http_call(method: str, url: str, payload: dict | None = None, extra_headers
         headers.update(extra_headers)
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=_timeout_seconds()) as response:
+        with urllib.request.urlopen(req, timeout=timeout or _timeout_seconds()) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"org-control returned HTTP {error.code}") from error
@@ -567,6 +583,139 @@ def _handle_org_search(args: str) -> str:
         return f"search failed: {_safe_error(error)}"
 
 
+def _safe_research_record(raw: dict) -> dict:
+    fields = []
+    for item in (raw.get("fields") if isinstance(raw.get("fields"), list) else [])[:SAFE_RESEARCH_FIELD_LIMIT]:
+        if not isinstance(item, dict):
+            continue
+        fields.append(
+            {
+                "field": _bounded_safe_text(item.get("field", ""), 80, single_line=True),
+                "value": _bounded_safe_text(item.get("value", ""), SAFE_RESEARCH_VALUE_LIMIT, single_line=True),
+                "support": _bounded_safe_text(item.get("support", ""), 16, single_line=True),
+                "source_date": _bounded_safe_text(item.get("source_date", ""), 32, single_line=True),
+            }
+        )
+    return {
+        "title": _bounded_safe_text(raw.get("title", ""), SAFE_BROWSE_TITLE_LIMIT, single_line=True),
+        "primary_url": _bounded_safe_text(raw.get("primary_url", ""), SAFE_BROWSE_URL_LIMIT, single_line=True),
+        "verdict": _bounded_safe_text(raw.get("verdict", ""), 32, single_line=True),
+        "support_score": float(raw.get("support_score", 0.0) or 0.0),
+        "freshness": _bounded_safe_text(raw.get("freshness", "unknown"), 16, single_line=True),
+        "fields": fields,
+        "verification_notes": [
+            _bounded_safe_text(note, SAFE_RESEARCH_NOTE_LIMIT, single_line=True)
+            for note in (raw.get("verification_notes") if isinstance(raw.get("verification_notes"), list) else [])[:4]
+        ],
+    }
+
+
+def _safe_research_response(data: dict[str, Any]) -> dict[str, Any]:
+    def _records(key: str) -> list[dict]:
+        raw = data.get(key) if isinstance(data.get(key), list) else []
+        return [_safe_research_record(item) for item in raw[:SAFE_RESEARCH_RECORD_LIMIT] if isinstance(item, dict)]
+
+    def _notes(key: str) -> list[str]:
+        raw = data.get(key) if isinstance(data.get(key), list) else []
+        return [_bounded_safe_text(item, SAFE_RESEARCH_NOTE_LIMIT, single_line=True) for item in raw[:SAFE_RESEARCH_LIST_LIMIT]]
+
+    return {
+        "request_id": _bounded_safe_text(data.get("request_id", ""), 64, single_line=True),
+        "action_id": _bounded_safe_text(data.get("action_id", ""), 64, single_line=True),
+        "objective": _bounded_safe_text(data.get("objective", ""), SAFE_RESEARCH_TOPIC_LIMIT, single_line=True),
+        "verified": _records("verified"),
+        "could_not_verify": _records("could_not_verify"),
+        "coverage_notes": _notes("coverage_notes"),
+        "questions_for_user": _notes("questions_for_user"),
+        "rounds_run": int(data.get("rounds_run", 0) or 0),
+    }
+
+
+def _research_via_org_control(topic: str) -> dict[str, Any]:
+    clean_topic = topic.strip()
+    if not clean_topic:
+        raise ValueError("usage: /org research <what to research>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/research/run",
+        payload={
+            "topic": clean_topic[:SAFE_RESEARCH_TOPIC_LIMIT],
+            "department": "research",
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+        timeout=RESEARCH_TIMEOUT_SECONDS,
+    )
+    return _safe_research_response(data)
+
+
+def _format_research_response(data: dict[str, Any]) -> str:
+    lines = [
+        f"request_id: {data.get('request_id', '')}",
+        f"grounded research: {data.get('objective', '')}",
+    ]
+    verified = data.get("verified") if isinstance(data.get("verified"), list) else []
+    if verified:
+        lines.append("")
+        lines.append(f"verified results ({len(verified)}), every fact quoted from a fetched page:")
+        for index, record in enumerate(verified, start=1):
+            lines.append(f"{index}. {record.get('title', '')}")
+            lines.append(f"   link: {record.get('primary_url', '')}")
+            lines.append(
+                f"   support: {record.get('support_score', 0.0):.0%}, freshness: {record.get('freshness', 'unknown')}"
+            )
+            for field in record.get("fields", []):
+                lines.append(f"   - {field.get('field', '')}: {field.get('value', '')}")
+            for note in record.get("verification_notes", []):
+                lines.append(f"   note: {note}")
+    else:
+        lines.append("")
+        lines.append("no result could be fully verified from fetched pages this run")
+    could_not = data.get("could_not_verify") if isinstance(data.get("could_not_verify"), list) else []
+    partial = [
+        record
+        for record in could_not
+        if any(field.get("support") != "unknown" for field in record.get("fields", []))
+    ]
+    if partial:
+        lines.append("")
+        lines.append(f"partially verified ({len(partial)}), quoted facts with gaps to confirm:")
+        for record in partial[:4]:
+            lines.append(f"- {record.get('title', '')}")
+            lines.append(f"  link: {record.get('primary_url', '')}")
+            for field in record.get("fields", []):
+                if field.get("support") != "unknown":
+                    lines.append(f"  - {field.get('field', '')}: {field.get('value', '')}")
+            gaps = [f.get("field", "") for f in record.get("fields", []) if f.get("support") == "unknown"]
+            if gaps:
+                lines.append(f"  confirm before viewing: {', '.join(gaps[:8])}")
+    leads = [record for record in could_not if record not in partial]
+    if leads:
+        lines.append("")
+        lines.append(f"could not verify ({len(leads)}), leads only, not confirmed:")
+        for record in leads[:4]:
+            lines.append(f"- {record.get('title', '')}: {record.get('primary_url', '')}")
+    notes = data.get("coverage_notes") if isinstance(data.get("coverage_notes"), list) else []
+    if notes:
+        lines.append("")
+        lines.append("coverage:")
+        for note in notes:
+            lines.append(f"- {note}")
+    questions = data.get("questions_for_user") if isinstance(data.get("questions_for_user"), list) else []
+    if questions:
+        lines.append("")
+        lines.append("questions for you:")
+        for question in questions:
+            lines.append(f"- {question}")
+    return "\n".join(lines).strip()
+
+
+def _handle_org_research(args: str) -> str:
+    try:
+        return _format_research_response(_research_via_org_control(args))
+    except Exception as error:
+        return f"research failed: {_safe_error(error)}"
+
+
 def _extract_public_urls(text: str) -> list[str]:
     urls = re.findall(r"https?://[^\s<>'\"]+", text)
     clean_urls = []
@@ -807,6 +956,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_workflow(stripped[len("workflow"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
+        if stripped.lower() == "research" or stripped.lower().startswith("research "):
+            return _handle_org_research(stripped[len("research"):].strip())
         if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
             return _handle_org_assist(stripped[len("assist"):].strip())
         if stripped.lower() == "maintenance" or stripped.lower().startswith("maintenance "):
@@ -1068,6 +1219,17 @@ def _handle_agentorg_search(params: dict[str, Any], **kwargs):
         return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
 
 
+def _handle_agentorg_research(params: dict[str, Any], **kwargs):
+    del kwargs
+    try:
+        return json.dumps(
+            {"success": True, "response": _research_via_org_control(str(params.get("topic", "")))},
+            ensure_ascii=True,
+        )
+    except Exception as error:
+        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+
+
 def _handle_agentorg_extract(params: dict[str, Any], **kwargs):
     del kwargs
     try:
@@ -1142,6 +1304,7 @@ def _block_non_org_tools_in_telegram(tool_name: str, args: dict[str, Any], task_
         "agentorg_request",
         "agentorg_browse",
         "agentorg_search",
+        "agentorg_research",
         "agentorg_extract",
         "agentorg_workflow",
         "agentorg_assist",
@@ -1225,6 +1388,32 @@ def register(ctx):
         schema=search_schema,
         handler=_handle_agentorg_search,
         description="Run a controlled public web search through org-control.",
+    )
+    research_schema = {
+        "name": "agentorg_research",
+        "description": (
+            "Run grounded deep research through org-control: searches the public web, fetches and "
+            "verifies sources, and returns only results whose facts are quoted from fetched pages. "
+            "Use this for any request to find, compare, or verify real-world items such as rentals, "
+            "products, services, or facts. Slow but verified; unverifiable fields come back Unknown."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": "What to research, including constraints and preferences.",
+                },
+            },
+            "required": ["topic"],
+        },
+    }
+    ctx.register_tool(
+        name="agentorg_research",
+        toolset="agent-org-control",
+        schema=research_schema,
+        handler=_handle_agentorg_research,
+        description="Run grounded, source-verified deep research through org-control.",
     )
     extract_schema = {
         "name": "agentorg_extract",
@@ -1342,7 +1531,8 @@ def register(ctx):
         "org",
         handler=_handle_org_command,
         description=(
-            "Send a request through org-control. Subcommands: browse <url>, extract <url>, workflow <url> <json_steps>, search <query>, assist <task>, "
+            "Send a request through org-control. Subcommands: browse <url>, extract <url>, workflow <url> <json_steps>, search <query>, "
+            "research <topic> (grounded, source-verified deep research), assist <task>, "
             "maintenance, propose <type> <target> <desc>, remember <fact>, memories, actions, approve <id>, execute <id>, deny <id>."
         ),
     )
