@@ -235,7 +235,7 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   LiteLLM passthrough param. Record the verdict in `docs/research-notes.md`.
 - Done means: a documented live test result; config adjusted accordingly.
 
-### P10. Live end-to-end smoke and PR. STATUS: IN PROGRESS 2026-06-10
+### P10. Live end-to-end smoke and PR. STATUS: DONE 2026-06-10 (three live smokes recorded below; PR https://github.com/bnati5/agent-org/pull/51)
 
 - Findings so far: the branch was deployed to the local stack (worktree
   `docker compose up -d --build org-control`; compose project pinned `name: agent-org`, env
