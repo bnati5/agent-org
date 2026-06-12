@@ -308,6 +308,33 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: full org-control suite green (354), browser-worker suite green (68), Control
   Room build green. A live re-smoke after deploy is the remaining proof on the real stack.
 
+### P15. Research run telemetry: live progress + run trace. STATUS: DONE 2026-06-12
+
+- Why: the 2026-06-12 live run gave the owner 24 minutes of bare "still working" heartbeats
+  with no visibility into the run. A research run is the longest single operation in the org
+  (about 17 minutes measured live), and it was a black box while in flight and after the fact.
+- What landed:
+  1. `research/trace.py`: `ResearchTrace` collects bounded, redacted, timestamped stage events
+     (spec_compiled, plan_built, per-round search/fetch/extract/guard/verify, run_completed or
+     run_failed), counts and times every model call by wrapping the LLM client, attributes wall
+     time per stage, and pushes a snapshot to a sink after every event. `ProgressStore` writes
+     snapshots atomically to `runtime/research/progress-<action_id>.json`, pruned to the newest
+     20 files. Telemetry can never break the run it observes (sink and log failures swallowed).
+  2. Pipeline, acquisition, and executor wiring: `run_research(trace=...)` emits stage events;
+     `WebAcquisition` emits per-page fetch and per-query search events plus obstacle events;
+     the `research_run` executor binds the trace to the action id and marks failures.
+  3. Surfaces: `GET /v1/research/progress` (latest run or `?run_id=`), proxied in BOTH
+     `nginx.conf` and `vite.config.ts`; Telegram `/org progress` command with stage, elapsed,
+     counters, and recent steps; Control Room research panel polls progress every 5s while a
+     run is busy and shows the live stage line; stdout logging makes `docker logs org-control`
+     show progress live. Report payloads and the action ledger carry `telemetry` (stage
+     timings, counters) for post-hoc debugging.
+- Settings: `research_progress_dir` (env `RESEARCH_PROGRESS_DIR`, default `runtime/research`).
+- Tests: `test_research_telemetry.py` (15 tests: ordered events, bounded lists, secret
+  redaction, sink-failure isolation, model-call counting, store round-trip/prune/corruption,
+  pipeline stage sequence, acquisition fetch/obstacle events, route + token + failed-run
+  snapshot). Full suite 370 passing; Control Room build green.
+
 ### P12. Known accepted limitations (documented on purpose, revisit later)
 
 - Multi-record pages skip self-consistency voting (sample alignment across k samples is

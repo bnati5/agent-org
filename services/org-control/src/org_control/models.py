@@ -345,6 +345,24 @@ class ResearchRunResponse(BaseModel):
     questions_for_user: list[str] = Field(default_factory=list)
     requirements: list[str] = Field(default_factory=list)
     rounds_run: int = 0
+    # Bounded run telemetry (stage timings, model call counts) from ResearchTrace.
+    telemetry: dict = Field(default_factory=dict)
+
+
+class ResearchProgressResponse(BaseModel):
+    """Live or last-known progress of a research run, read from the progress store."""
+
+    found: bool = False
+    run_id: str = ""
+    topic: str = ""
+    status: str = ""
+    stage: str = ""
+    detail: dict = Field(default_factory=dict)
+    started_at: str = ""
+    updated_at: str = ""
+    elapsed_seconds: float = 0.0
+    counters: dict = Field(default_factory=dict)
+    events: list[dict] = Field(default_factory=list)
 
 
 class OpportunityScanRequest(BaseModel):

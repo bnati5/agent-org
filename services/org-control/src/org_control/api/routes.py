@@ -23,6 +23,7 @@ from org_control.maintenance import (
 from org_control.memory import MemoryWriteResult, SharedMemoryStore
 from org_control.model_routing import request_is_research_shaped
 from org_control.research import format_report_text
+from org_control.research.trace import ProgressStore
 from org_control.models import (
     ActionDecisionRequest,
     ActionExecuteRequest,
@@ -55,6 +56,7 @@ from org_control.models import (
     ModelEvalResponse,
     OpportunityScanRequest,
     OpportunityScanResponse,
+    ResearchProgressResponse,
     ResearchRunRequest,
     ResearchRunResponse,
     OrgRequest,
@@ -429,6 +431,39 @@ def create_router(
             request_id=result.action.request_id,
             action_id=result.action.action_id,
             **result.output,
+        )
+
+    @router.get(
+        "/v1/research/progress",
+        response_model=ResearchProgressResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def research_progress(run_id: str | None = None) -> ResearchProgressResponse:
+        """Live (or last-known) progress of a research run.
+
+        The run itself is a synchronous, multi-minute POST; this read answers "what is
+        it doing right now" from the bounded progress file the trace writes after every
+        stage event. With no ``run_id`` the most recently updated run is returned, which
+        is the single-operator common case.
+        """
+
+        store = ProgressStore(settings)
+        snapshot = store.read(run_id) if run_id else store.latest()
+        if snapshot is None:
+            return ResearchProgressResponse(found=False)
+        events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
+        return ResearchProgressResponse(
+            found=True,
+            run_id=str(snapshot.get("run_id", "")),
+            topic=str(snapshot.get("topic", "")),
+            status=str(snapshot.get("status", "")),
+            stage=str(snapshot.get("stage", "")),
+            detail=snapshot.get("detail") if isinstance(snapshot.get("detail"), dict) else {},
+            started_at=str(snapshot.get("started_at", "")),
+            updated_at=str(snapshot.get("updated_at", "")),
+            elapsed_seconds=float(snapshot.get("elapsed_seconds", 0.0) or 0.0),
+            counters=snapshot.get("counters") if isinstance(snapshot.get("counters"), dict) else {},
+            events=[event for event in events if isinstance(event, dict)][-30:],
         )
 
     def _write_daily_content(content: str | None) -> str:

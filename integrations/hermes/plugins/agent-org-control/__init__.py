@@ -723,6 +723,93 @@ def _handle_org_research(args: str) -> str:
         return f"research failed: {_safe_error(error)}"
 
 
+def _safe_progress_event(raw: dict[str, Any]) -> dict[str, Any]:
+    detail = raw.get("detail") if isinstance(raw.get("detail"), dict) else {}
+    return {
+        "stage": _bounded_safe_text(raw.get("stage", ""), 64, single_line=True),
+        "elapsed_seconds": float(raw.get("elapsed_seconds", 0.0) or 0.0),
+        "detail": {
+            _bounded_safe_text(key, 48, single_line=True): _bounded_safe_text(str(value), 120, single_line=True)
+            for key, value in list(detail.items())[:8]
+        },
+    }
+
+
+def _safe_progress_response(data: dict[str, Any]) -> dict[str, Any]:
+    events = data.get("events") if isinstance(data.get("events"), list) else []
+    counters = data.get("counters") if isinstance(data.get("counters"), dict) else {}
+    return {
+        "found": bool(data.get("found", False)),
+        "run_id": _bounded_safe_text(data.get("run_id", ""), 64, single_line=True),
+        "topic": _bounded_safe_text(data.get("topic", ""), 200, single_line=True),
+        "status": _bounded_safe_text(data.get("status", ""), 32, single_line=True),
+        "stage": _bounded_safe_text(data.get("stage", ""), 64, single_line=True),
+        "detail": _safe_progress_event({"detail": data.get("detail")})["detail"],
+        "elapsed_seconds": float(data.get("elapsed_seconds", 0.0) or 0.0),
+        "counters": {
+            _bounded_safe_text(key, 48, single_line=True): value
+            for key, value in list(counters.items())[:12]
+            if isinstance(value, (int, float))
+        },
+        "events": [_safe_progress_event(event) for event in events[-5:] if isinstance(event, dict)],
+    }
+
+
+def _progress_via_org_control() -> dict[str, Any]:
+    data = _http_call("GET", f"{_org_control_url()}/v1/research/progress")
+    return _safe_progress_response(data)
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    if total < 60:
+        return f"{total}s"
+    return f"{total // 60}m {total % 60}s"
+
+
+def _format_progress_response(data: dict[str, Any]) -> str:
+    if not data.get("found"):
+        return "no research run has been recorded yet"
+
+    def _detail_text(detail: dict[str, Any]) -> str:
+        return ", ".join(f"{key}={value}" for key, value in detail.items())
+
+    lines = [f"research progress: {data.get('topic', '')}"]
+    stage_detail = _detail_text(data.get("detail", {}))
+    stage_line = f"status: {data.get('status', '')}, stage: {data.get('stage', '')}"
+    if stage_detail:
+        stage_line += f" ({stage_detail})"
+    lines.append(stage_line)
+    lines.append(f"elapsed: {_format_elapsed(data.get('elapsed_seconds', 0.0))}")
+    counters = data.get("counters", {})
+    if counters:
+        parts = []
+        for key in ("pages_fetched", "pages_extracted", "model_calls"):
+            if key in counters:
+                parts.append(f"{key.replace('_', ' ')}: {int(counters[key])}")
+        if "model_seconds" in counters:
+            parts.append(f"model time: {_format_elapsed(counters['model_seconds'])}")
+        if parts:
+            lines.append(", ".join(parts))
+    events = data.get("events", [])
+    if events:
+        lines.append("recent steps:")
+        for event in events:
+            detail = _detail_text(event.get("detail", {}))
+            suffix = f" ({detail})" if detail else ""
+            lines.append(
+                f"- {_format_elapsed(event.get('elapsed_seconds', 0.0))} {event.get('stage', '')}{suffix}"
+            )
+    return "\n".join(lines).strip()
+
+
+def _handle_org_progress() -> str:
+    try:
+        return _format_progress_response(_progress_via_org_control())
+    except Exception as error:
+        return f"progress command failed: {_safe_error(error)}"
+
+
 def _extract_public_urls(text: str) -> list[str]:
     urls = re.findall(r"https?://[^\s<>'\"]+", text)
     clean_urls = []
@@ -965,6 +1052,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower() == "research" or stripped.lower().startswith("research "):
             return _handle_org_research(stripped[len("research"):].strip())
+        if stripped.lower() == "progress":
+            return _handle_org_progress()
         if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
             return _handle_org_assist(stripped[len("assist"):].strip())
         if stripped.lower() == "maintenance" or stripped.lower().startswith("maintenance "):
@@ -1416,7 +1505,9 @@ def register(ctx):
             "You DO have live web access through this tool; never tell the user you cannot browse "
             "or search the web. The tool returns a finished report already formatted for the user: "
             "relay it verbatim and complete, including every link and the requirements section. "
-            "Do not summarize it or add listings, sources, or advice of your own."
+            "Do not summarize it or add listings, sources, or advice of your own. While a run is "
+            "in flight the user can send /org progress to see the live stage, pages fetched, and "
+            "model-call counts; mention that when a run will take a while."
         ),
         "parameters": {
             "type": "object",

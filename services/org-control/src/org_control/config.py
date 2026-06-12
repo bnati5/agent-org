@@ -68,6 +68,7 @@ class Settings:
     research_schema_constrained: bool = True
     research_cove_enabled: bool = True
     research_autoroute: bool = True
+    research_progress_dir: Path = Path("runtime/research")
 
 
 def _int_env(name: str, default: int) -> int:
@@ -155,4 +156,5 @@ def get_settings() -> Settings:
         research_schema_constrained=_bool_env("RESEARCH_SCHEMA_CONSTRAINED", True),
         research_cove_enabled=_bool_env("RESEARCH_COVE_ENABLED", True),
         research_autoroute=_bool_env("ORG_CONTROL_RESEARCH_AUTOROUTE", True),
+        research_progress_dir=Path(os.getenv("RESEARCH_PROGRESS_DIR", "runtime/research")),
     )

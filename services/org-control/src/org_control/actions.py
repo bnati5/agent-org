@@ -27,6 +27,7 @@ from org_control.models import (
 )
 from org_control.policies import evaluate_action_execution, evaluate_action_proposal
 from org_control.research import build_web_acquisition, report_payload, run_research
+from org_control.research.trace import ProgressStore, ResearchTrace
 from org_control.search import SearchExecutionError, SearchExecutor
 
 
@@ -461,13 +462,20 @@ class ActionLedger:
             if request.dry_run:
                 output = {"dry_run": True, "topic": action.target, "executor": "grounded_research"}
             else:
+                topic_full = action.payload.get("topic_full")
+                research_request = (
+                    topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                )
+                # Live run telemetry: every stage event lands in a progress file keyed by
+                # the action id, so /v1/research/progress can answer mid-run.
+                trace = ResearchTrace(
+                    run_id=action.action_id,
+                    topic=research_request,
+                    sink=ProgressStore(self.settings).write,
+                )
                 try:
                     acquisition = build_web_acquisition(
-                        self.settings, search=self.search, browser=self.browser
-                    )
-                    topic_full = action.payload.get("topic_full")
-                    research_request = (
-                        topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                        self.settings, search=self.search, browser=self.browser, trace=trace
                     )
                     report = run_research(
                         research_request,
@@ -476,10 +484,12 @@ class ActionLedger:
                         obstacles_fn=acquisition.obstacles,
                         llm=self.llm or LLMClient(self.settings),
                         settings=self.settings,
+                        trace=trace,
                     )
                     output = report_payload(report)
                 except Exception as error:  # executor boundary: never let a run crash the API
                     safe_reason = redact_text(str(error))[:240]
+                    trace.fail(safe_reason)
                     failed_action = action.model_copy(
                         update={
                             "status": "failed",

@@ -191,6 +191,21 @@ type ResearchRunResult = {
   questions_for_user: string[];
   requirements: string[];
   rounds_run: number;
+  telemetry: Record<string, unknown>;
+};
+
+type ResearchProgress = {
+  found: boolean;
+  run_id: string;
+  topic: string;
+  status: string;
+  stage: string;
+  detail: Record<string, string | number>;
+  started_at: string;
+  updated_at: string;
+  elapsed_seconds: number;
+  counters: Record<string, number>;
+  events: { stage: string; elapsed_seconds: number; detail: Record<string, string | number> }[];
 };
 
 type DailyAssistResult = {
@@ -2434,13 +2449,28 @@ function DailyAssistantPanel({
   );
 }
 
+function formatProgressDetail(detail: Record<string, string | number>): string {
+  const parts = Object.entries(detail).map(([key, value]) => `${key} ${value}`);
+  return parts.join(", ");
+}
+
+function formatElapsed(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) {
+    return `${total}s`;
+  }
+  return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+
 function ResearchPanel({
   runs,
   busy,
+  progress,
   onRun,
 }: {
   runs: ResearchRunResult[];
   busy: boolean;
+  progress: ResearchProgress | null;
   onRun: (topic: string) => void;
 }) {
   const [topic, setTopic] = useState("");
@@ -2483,7 +2513,20 @@ function ResearchPanel({
       {busy && (
         <div className="opportunity-scanning" aria-live="polite">
           <Radio size={15} />
-          <span>Searching, fetching, and verifying sources. Slow on purpose: every fact must be quoted from a fetched page.</span>
+          {progress ? (
+            <span>
+              {formatElapsed(progress.elapsed_seconds)} elapsed | {progress.stage.replace(/_/g, " ")}
+              {Object.keys(progress.detail).length > 0 ? ` (${formatProgressDetail(progress.detail)})` : ""}
+              {typeof progress.counters.pages_fetched === "number"
+                ? ` | ${progress.counters.pages_fetched} pages fetched`
+                : ""}
+              {typeof progress.counters.model_calls === "number"
+                ? `, ${progress.counters.model_calls} model calls`
+                : ""}
+            </span>
+          ) : (
+            <span>Searching, fetching, and verifying sources. Slow on purpose: every fact must be quoted from a fetched page.</span>
+          )}
         </div>
       )}
 
@@ -2984,6 +3027,7 @@ function App() {
   const [opportunityScans, setOpportunityScans] = useState<OpportunityScanResult[]>([]);
   const [researchRuns, setResearchRuns] = useState<ResearchRunResult[]>([]);
   const [busyResearch, setBusyResearch] = useState(false);
+  const [researchProgress, setResearchProgress] = useState<ResearchProgress | null>(null);
   const [busyScan, setBusyScan] = useState(false);
   const [dailyAssistResults, setDailyAssistResults] = useState<DailyAssistResult[]>([]);
   const [busyDaily, setBusyDaily] = useState(false);
@@ -2998,7 +3042,15 @@ function App() {
   const systemReady = system.health === "ok" && system.models === "ok";
   const hasPendingApproval = actionCounts.proposed > 0;
   const motionActive =
-    busyRequest || busyStatus || busyCreate || busyScan || busyDaily || busyMaintenance || Boolean(busyActionId) || activeWorkCount > 0;
+    busyRequest ||
+    busyStatus ||
+    busyCreate ||
+    busyScan ||
+    busyResearch ||
+    busyDaily ||
+    busyMaintenance ||
+    Boolean(busyActionId) ||
+    activeWorkCount > 0;
   const attentionActive = hasPendingApproval || hasSystemError;
 
   function handleApiError(error: unknown) {
@@ -3009,6 +3061,35 @@ function App() {
     }
     setNotice(apiError.message || "Request failed.");
   }
+
+  // A research run is one long synchronous POST (live runs have measured 17+ minutes),
+  // so while it is in flight, poll the bounded progress file the run trace writes and
+  // show the live stage instead of a bare spinner. Polling is tied to the active run.
+  useEffect(() => {
+    if (!busyResearch) {
+      setResearchProgress(null);
+      return;
+    }
+    let cancelled = false;
+    async function poll() {
+      try {
+        const progress = await apiFetch<ResearchProgress>("/research/progress");
+        // latest() can briefly return the previous, already-completed run before the
+        // new run writes its first event; only a running snapshot is live progress.
+        if (!cancelled && progress.found && progress.status === "running") {
+          setResearchProgress(progress);
+        }
+      } catch {
+        // Progress is best-effort; the run itself reports errors on completion.
+      }
+    }
+    void poll();
+    const timer = window.setInterval(() => void poll(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [busyResearch]);
 
   function selectAction(action: ActionRecord) {
     setSelectedAction(action);
@@ -3478,7 +3559,12 @@ function App() {
             onSteer={(message) => void submitOrgRequest(message, false)}
             busyActionId={busyActionId}
           />
-          <ResearchPanel runs={researchRuns} busy={busyResearch} onRun={(topic) => void runResearch(topic)} />
+          <ResearchPanel
+            runs={researchRuns}
+            busy={busyResearch}
+            progress={researchProgress}
+            onRun={(topic) => void runResearch(topic)}
+          />
           <OpportunityPanel
             scans={opportunityScans}
             busy={busyScan}

@@ -25,6 +25,7 @@ function isAllowedApiPath(rawPath = "") {
     pathname === "/api/maintenance/review" ||
     pathname === "/api/opportunities/scan" ||
     pathname === "/api/research/run" ||
+    pathname === "/api/research/progress" ||
     pathname === "/api/work-items" ||
     /^\/api\/actions\/[^/]+$/.test(pathname) ||
     /^\/api\/actions\/[^/]+\/(approve|reject|execute)$/.test(pathname) ||
@@ -73,6 +74,9 @@ function rewriteApiPath(rawPath: string) {
   }
   if (pathname === "/api/research/run") {
     return `/v1/research/run${query}`;
+  }
+  if (pathname === "/api/research/progress") {
+    return `/v1/research/progress${query}`;
   }
   if (pathname === "/api/work-items") {
     return `/v1/work-items${query}`;

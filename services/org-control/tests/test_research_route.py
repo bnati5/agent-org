@@ -39,6 +39,7 @@ def _client(tmp_path, monkeypatch, token: str = "") -> TestClient:
         Settings(
             audit_dir=tmp_path / "audit",
             action_dir=tmp_path / "actions",
+            research_progress_dir=tmp_path / "research",
             org_control_gateway_token=token,
         )
     )
