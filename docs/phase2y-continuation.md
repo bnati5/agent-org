@@ -206,10 +206,26 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: harness can score 2+ variants of the extractor prompt on the P3 suite and emit a
   draft proposal artifact; documented in `docs/research-notes.md`.
 
-### P8. account_create step_up executor (capability the owner approved, human-gated)
+### P8. account_create step_up executor. STATUS: DONE 2026-06-12
 
-- Why: owner approved gated signup; the policy tier exists (`policies.py` allows proposal at
-  `human` approval) but there is no executor, so approval leads nowhere.
+- Completed: `account_create` is a human-gated signup executor. The agent fills every field it
+  safely can through the sandboxed browser worker, resolves credentials by env-var NAME
+  (`env_var`, never an inlined secret; the env-name pattern blocks a real secret and the
+  reference deliberately avoids the audit redactor's secret-key list so it survives to
+  execution), and hands off to the owner at the first step it must not automate: a CAPTCHA, an
+  email or SMS verification, a payment or identity step, or a credential whose env var is not
+  provisioned. It NEVER solves a CAPTCHA or evades a bot check (`_looks_like_captcha_bypass`
+  rejects any CAPTCHA-solver reference at the policy layer, both proposal and execution). The
+  resolved secret lives only in the worker call; it never reaches the payload, result, audit,
+  or a prompt. Where: `policies.py::_valid_account_create_payload` plus the proposal and
+  execution branches; `actions.py::_run_account_create`; Telegram `/org signup <url> <json>`.
+  Tests: `test_account_create.py` (13), `test_hermes_plugin.py` signup tests (2). Full suite
+  385 green. Follow-up (Phase 3 Slice 3F): a credential and session vault so secrets are never
+  co-resident with untrusted fetching, and a persistent supervised session so the agent and the
+  owner can complete a CAPTCHA in the same browser context.
+
+- Original why: owner approved gated signup; the policy tier exists (`policies.py` allows
+  proposal at `human` approval) but there is no executor, so approval leads nowhere.
 - Where: `actions.py` executor branch for `account_create`; reuse the supervised
   `browser_workflow` machinery for the actual steps.
 - How: an approved `account_create` action holds target site + a workflow payload of bounded

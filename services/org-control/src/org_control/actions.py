@@ -618,6 +618,39 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "account_create":
+            steps = action.payload.get("steps", [])
+            steps = steps if isinstance(steps, list) else []
+            if request.dry_run:
+                human = [s for s in steps if isinstance(s, dict) and s.get("action") == "human"]
+                output = {
+                    "dry_run": True,
+                    "site": action.target,
+                    "executor": "browser-worker",
+                    "step_count": len(steps),
+                    "human_steps": len(human),
+                }
+            else:
+                try:
+                    output = self._run_account_create(action, steps)
+                except BrowserExecutionError as error:
+                    safe_reason = redact_text(str(error))[:240]
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": safe_reason},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=safe_reason,
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": safe_reason})
         else:
             output = {"error": "action executor is not implemented"}
         if request.dry_run:
@@ -637,6 +670,62 @@ class ActionLedger:
         action = self._write(action)
         self._audit(action=action, event_type="action_executed", allowed=True, reason=decision.reason, actor=request.actor)
         return ActionExecuteResponse(action=action, output=output)
+
+    def _run_account_create(self, action: ActionRecord, steps: list) -> dict:
+        """Drive a human-approved signup form-fill through the sandboxed browser worker.
+
+        The agent fills every field it safely can, resolving any credential by its
+        environment-variable name (the ``env_var`` reference, never an inlined secret), and
+        stops at the first step it must not automate: a CAPTCHA, an email or SMS verification,
+        a payment or identity step, or a credential whose env var is not provisioned. It hands the rest to the
+        owner with a clear list. It never solves a CAPTCHA or evades a bot check; doing so is
+        the exact capability that turns a personal assistant into an abuse tool, so the org
+        does not have it. The resolved secret lives only in the worker call; it is never
+        written to the action payload, the result, the audit log, or a prompt.
+        """
+
+        automatable: list[dict] = []
+        handoff: list[str] = []
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            if step.get("action") == "human":
+                handoff.append(redact_text(str(step.get("reason") or step.get("note") or "manual step"))[:240])
+                break
+            resolved = {key: step[key] for key in ("action", "selector", "value", "note") if key in step}
+            env_var = step.get("env_var")
+            if env_var:
+                secret_value = os.environ.get(str(env_var))
+                if not secret_value:
+                    # Honest gap, never a guessed credential.
+                    handoff.append(f"provision the {env_var} credential before this signup can fill it")
+                    break
+                resolved["action"] = "type"
+                resolved["text"] = secret_value
+            elif "text" in step:
+                resolved["text"] = step["text"]
+            automatable.append(resolved)
+
+        completed: dict = {}
+        if automatable:
+            completed = self.browser.workflow_public_url(action.target, {"steps": automatable})
+        # Build a clean, redacted result: never echo the raw worker response (it could reflect
+        # a typed value) and never include the resolved secret.
+        final_url = str(completed.get("final_url") or action.target) if isinstance(completed, dict) else action.target
+        needs_human = bool(handoff)
+        return {
+            "site": action.target,
+            "filled_steps": len(automatable),
+            "final_url": redact_text(final_url)[:512],
+            "human_handoff_required": needs_human,
+            "handoff": handoff[:8],
+            "note": (
+                "I filled the fields I safely could. Complete the remaining steps yourself "
+                "(CAPTCHA, verification, payment, or identity); I do not solve CAPTCHAs or evade bot checks."
+                if needs_human
+                else "All configured fields were submitted; review the new account before relying on it."
+            ),
+        }
 
     def _read_daily_content(self, content_path: str) -> str | None:
         path = self._daily_content_path(content_path)

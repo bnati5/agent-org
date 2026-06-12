@@ -690,6 +690,76 @@ def test_org_workflow_subcommand_proposes_without_execution(monkeypatch):
     assert "/org execute 12121212-0000-0000-0000-000000000012" in result
 
 
+_SAMPLE_ACCOUNT_CREATE_ACTION = {
+    **_SAMPLE_PROPOSED_ACTION,
+    "action_id": "13131313-0000-0000-0000-000000000013",
+    "request_id": "req-account-create",
+    "action_type": "account_create",
+    "target": "https://site.example/signup",
+    "description": "Create an account on the owner's behalf (human-approved signup).",
+    "risk": "medium",
+    "decision": {
+        "allowed": True,
+        "reason": "account_create is identity-binding and requires explicit human approval before execution",
+        "required_approval_level": "human",
+    },
+    "payload": {
+        "steps": [
+            {"action": "type", "selector": "#email", "text": "me@example.com"},
+            {"action": "type", "selector": "#password", "env_var": "[redacted]", "note": "password"},
+            {"action": "human", "reason": "complete the captcha and verify email"},
+        ]
+    },
+}
+
+
+def test_org_signup_subcommand_proposes_account_create_and_passes_env_ref(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_ACCOUNT_CREATE_ACTION)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command(
+        'signup https://site.example/signup '
+        '[{"action":"type","selector":"#email","text":"me@example.com"},'
+        '{"action":"type","selector":"#password","env_var":"SIGNUP_PASSWORD"},'
+        '{"action":"human","reason":"complete the captcha"}]'
+    )
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/actions/propose"
+    assert captured["payload"]["action_type"] == "account_create"
+    assert captured["payload"]["target"] == "https://site.example/signup"
+    # The credential travels as an env-var NAME, never an inlined secret.
+    steps = captured["payload"]["payload"]["steps"]
+    assert steps[1]["env_var"] == "SIGNUP_PASSWORD"
+    assert "text" not in steps[1]
+    assert steps[2]["action"] == "human"
+    assert "proposed [13131313]" in result
+    assert "do not solve CAPTCHAs" in result
+    assert "/org approve 13131313-0000-0000-0000-000000000013" in result
+
+
+def test_org_signup_subcommand_rejects_inlined_secret_as_env_ref(monkeypatch):
+    plugin = load_plugin()
+
+    def fake_urlopen(request, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("a malformed signup must never reach org-control")
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command(
+        'signup https://site.example/signup '
+        '[{"action":"type","selector":"#password","env_var":"hunter2-actual-secret"}]'
+    )
+    assert "signup failed" in result
+    assert "environment variable name" in result
+
+
 def test_agentorg_workflow_tool_returns_bounded_proposal(monkeypatch):
     plugin = load_plugin()
 

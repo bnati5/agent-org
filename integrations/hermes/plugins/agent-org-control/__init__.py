@@ -512,6 +512,110 @@ def _handle_org_workflow(args: str) -> str:
         return f"workflow failed: {_safe_error(error)}"
 
 
+SAFE_ACCOUNT_STEP_LIMIT = 16
+_ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+
+def _safe_account_steps(raw_steps: Any) -> list[dict[str, str]]:
+    """Sanitize signup steps before proposing.
+
+    Mirrors the org-control account_create contract: ordinary form actions, a ``type`` step
+    may reference a credential by env-var NAME (``env_var``, never an inlined secret), and a
+    ``human`` step marks a point the agent must not automate. The plugin never carries a raw
+    secret; passing a real value as env_var is rejected here and again by policy.
+    """
+
+    if not isinstance(raw_steps, list):
+        raise ValueError("signup steps must be a JSON array")
+    if not raw_steps or len(raw_steps) > SAFE_ACCOUNT_STEP_LIMIT:
+        raise ValueError(f"signup steps must contain 1 to {SAFE_ACCOUNT_STEP_LIMIT} steps")
+    steps: list[dict[str, str]] = []
+    for index, raw_step in enumerate(raw_steps, start=1):
+        if not isinstance(raw_step, dict):
+            raise ValueError(f"signup step {index} must be an object")
+        action = _bounded_safe_text(raw_step.get("action", ""), 24, single_line=True)
+        if action == "human":
+            reason = _bounded_safe_text(raw_step.get("reason", raw_step.get("note", "")), 240, single_line=True)
+            if not reason:
+                raise ValueError(f"signup step {index} human handoff needs a reason")
+            steps.append({"action": "human", "reason": reason})
+            continue
+        if action not in {"click", "type", "select", "submit"}:
+            raise ValueError(f"signup step {index} has unsupported action")
+        selector = _bounded_safe_text(raw_step.get("selector", ""), 512, single_line=True)
+        if not selector:
+            raise ValueError(f"signup step {index} requires selector")
+        step: dict[str, str] = {"action": action, "selector": selector}
+        env_var = _bounded_safe_text(raw_step.get("env_var", ""), 64, single_line=True)
+        if env_var:
+            if not _ENV_NAME_PATTERN.match(env_var):
+                raise ValueError(f"signup step {index} env_var must be an environment variable name")
+            step["env_var"] = env_var
+        else:
+            text = _bounded_safe_text(raw_step.get("text", ""), 2000)
+            if text:
+                step["text"] = text
+        value = _bounded_safe_text(raw_step.get("value", ""), 512, single_line=True)
+        if value:
+            step["value"] = value
+        note = _bounded_safe_text(raw_step.get("note", ""), 240, single_line=True)
+        if note:
+            step["note"] = note
+        steps.append(step)
+    return steps
+
+
+def _signup_via_org_control(url: str, steps: list[dict[str, str]]) -> dict[str, Any]:
+    clean_url = url.strip()
+    if not clean_url:
+        raise ValueError("usage: /org signup <url> <json_steps>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/actions/propose",
+        payload={
+            "proposer": "org_control",
+            "department": "accounts",
+            "action_type": "account_create",
+            "target": clean_url,
+            "description": "Create an account on the owner's behalf (human-approved signup).",
+            "risk": "medium",
+            "payload": {"steps": steps},
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+    )
+    return _safe_workflow_action(data)
+
+
+def _format_signup_proposal(data: dict[str, Any]) -> str:
+    decision = data.get("decision") if isinstance(data.get("decision"), dict) else {}
+    if data.get("status") == "blocked" or not decision.get("allowed", False):
+        return f"signup blocked: {decision.get('reason', 'unknown')}"
+    action_id = str(data.get("action_id", ""))
+    lines = [
+        f"proposed [{action_id[:8]}] account_create {data.get('target', '')}",
+        "this creates an account as you and needs your approval (identity-binding step_up)",
+        "I fill what I safely can and hand off CAPTCHA, verification, and payment to you; "
+        "I do not solve CAPTCHAs or evade bot checks",
+        f"use /org approve {action_id}",
+        f"then /org execute {action_id}",
+    ]
+    return "\n".join(lines).strip()
+
+
+def _handle_org_signup(args: str) -> str:
+    try:
+        parts = args.strip().split(None, 1)
+        if len(parts) != 2:
+            return "usage: /org signup <url> <json_steps>"
+        url, raw_steps = parts
+        steps = _safe_account_steps(json.loads(raw_steps))
+        return _format_signup_proposal(_signup_via_org_control(url, steps))
+    except json.JSONDecodeError:
+        return "signup failed: steps must be valid JSON"
+    except Exception as error:
+        return f"signup failed: {_safe_error(error)}"
+
+
 def _safe_search_response(data: dict[str, Any]) -> dict[str, Any]:
     safe_results = []
     raw_results = data.get("results") if isinstance(data.get("results"), list) else []
@@ -1048,6 +1152,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_extract(stripped[len("extract"):].strip())
         if stripped.lower() == "workflow" or stripped.lower().startswith("workflow "):
             return _handle_org_workflow(stripped[len("workflow"):].strip())
+        if stripped.lower() == "signup" or stripped.lower().startswith("signup "):
+            return _handle_org_signup(stripped[len("signup"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower() == "research" or stripped.lower().startswith("research "):

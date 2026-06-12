@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -14,6 +15,102 @@ WORKERS = {"research_worker", "planning_worker", "worker_agent"}
 DAILY_MAX_URLS = 3
 DAILY_MAX_CONTENT_CHARS = 20_000
 BROWSER_WORKFLOW_MAX_STEPS = 8
+ACCOUNT_CREATE_MAX_STEPS = 16
+
+# An env var NAME, never a value: credentials are referenced by name and resolved at
+# execution from org-control's own environment, so a raw secret never enters a payload,
+# the audit log, or a prompt.
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+# Phrases that signal an attempt to defeat a CAPTCHA or bot-detection check. This is the one
+# capability that is blocked at every tier (AGENTS.md): a CAPTCHA is exactly what separates the
+# owner acting through the agent from an attacker's bot, so the org never integrates a solver
+# service and never tries to bypass a human check. It hands off to the owner instead.
+_CAPTCHA_BYPASS_TOKENS = (
+    "2captcha",
+    "anticaptcha",
+    "anti-captcha",
+    "capsolver",
+    "deathbycaptcha",
+    "captcha solver",
+    "solve captcha",
+    "solve the captcha",
+    "bypass captcha",
+    "captcha bypass",
+    "captcha-bypass",
+    "defeat captcha",
+    "auto captcha",
+)
+
+
+def _looks_like_captcha_bypass(text: str) -> bool:
+    lowered = text.casefold()
+    return any(token in lowered for token in _CAPTCHA_BYPASS_TOKENS)
+
+
+def _valid_account_create_payload(payload: dict) -> tuple[bool, str]:
+    """Validate a human-gated signup workflow.
+
+    Steps are ordinary bounded form-fill actions plus two account-creation-specific kinds:
+    a ``type`` step may carry ``env_var`` (an environment variable NAME, resolved at
+    execution, never an inlined secret), and a ``human`` step marks a point the agent must
+    not automate (CAPTCHA, email or SMS verification, payment or identity). The agent fills
+    what it safely can and hands the rest to the owner; it never solves a CAPTCHA.
+
+    ``env_var`` is a name, not a secret, so it deliberately avoids the audit redactor's
+    secret-key list (``token``, ``secret``, ``password``, ...): a field literally named
+    ``secret_env`` would have its value scrubbed to ``[redacted]`` before execution could
+    read it. The strict env-name pattern below still blocks a real secret from being inlined
+    here, because a secret value never matches the uppercase env-name shape.
+    """
+
+    steps = payload.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return False, "account_create requires at least one step"
+    if len(steps) > ACCOUNT_CREATE_MAX_STEPS:
+        return False, f"account_create accepts at most {ACCOUNT_CREATE_MAX_STEPS} steps"
+    for index, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            return False, f"account_create step {index} must be an object"
+        # Refuse any step that names a CAPTCHA-solving service or asks to bypass a bot check.
+        for field in ("selector", "text", "value", "note", "reason"):
+            value = step.get(field)
+            if isinstance(value, str) and _looks_like_captcha_bypass(value):
+                return False, "account_create cannot integrate CAPTCHA-solving or bot-detection-evasion services"
+        action = step.get("action")
+        if action == "human":
+            reason = step.get("reason", step.get("note", ""))
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 240:
+                return False, f"account_create step {index} human handoff needs a bounded reason"
+            continue
+        if action not in {"click", "type", "select", "submit"}:
+            return False, (
+                f"account_create step {index} action must be click, type, select, submit, or human"
+            )
+        selector = step.get("selector")
+        if not isinstance(selector, str) or not selector.strip() or len(selector) > 512:
+            return False, f"account_create step {index} selector is required and must be bounded"
+        env_var = step.get("env_var")
+        if env_var is not None:
+            if action != "type":
+                return False, f"account_create step {index} env_var is only valid on a type step"
+            if not isinstance(env_var, str) or not _ENV_NAME.match(env_var):
+                return False, f"account_create step {index} env_var must be an environment variable name"
+            if step.get("text"):
+                return False, f"account_create step {index} cannot set both text and env_var"
+        elif action == "type":
+            text = step.get("text")
+            if not isinstance(text, str) or len(text) > 2_000:
+                return False, f"account_create step {index} type action requires bounded text or an env_var"
+            if contains_secret_like_text(text):
+                return False, (
+                    f"account_create step {index} text contains secret-shaped text; reference it with secret_env instead"
+                )
+        elif action == "select":
+            value = step.get("value")
+            if not isinstance(value, str) or len(value) > 512:
+                return False, f"account_create step {index} select action requires bounded value"
+    return True, "account_create payload is valid"
 
 
 def _role(agent: str) -> str:
@@ -389,10 +486,31 @@ def evaluate_action_proposal(request: ActionProposalRequest) -> PolicyDecision:
             reason="model evaluation runs internal read-only suites and performs no external writes",
         )
 
-    if request.action_type in {"account_create", "message_send"}:
+    if request.action_type == "account_create":
+        valid_target, target_reason = _public_web_target(request.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_account_create_payload(request.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
         return PolicyDecision(
             allowed=True,
-            reason=f"{request.action_type} requires explicit human approval before execution",
+            reason="account_create is identity-binding and requires explicit human approval before execution",
+            required_approval_level="human",
+        )
+
+    if request.action_type == "message_send":
+        return PolicyDecision(
+            allowed=True,
+            reason="message_send requires explicit human approval before execution",
             required_approval_level="human",
         )
 
@@ -539,6 +657,26 @@ def evaluate_action_execution(action: ActionRecord) -> PolicyDecision:
 
     if action.action_type == "model_eval":
         return PolicyDecision(allowed=True, reason="approved model evaluation can run internal read-only suites")
+
+    if action.action_type == "account_create":
+        valid_target, target_reason = _public_web_target(action.target)
+        if not valid_target:
+            return PolicyDecision(
+                allowed=False,
+                reason=target_reason,
+                required_approval_level="org_control",
+            )
+        valid_payload, payload_reason = _valid_account_create_payload(action.payload)
+        if not valid_payload:
+            return PolicyDecision(
+                allowed=False,
+                reason=payload_reason,
+                required_approval_level="org_control",
+            )
+        return PolicyDecision(
+            allowed=True,
+            reason="approved account_create can execute the human-gated signup workflow",
+        )
 
     return PolicyDecision(
         allowed=False,
