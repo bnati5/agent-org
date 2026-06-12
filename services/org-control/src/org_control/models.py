@@ -23,6 +23,7 @@ AuditEventType = Literal[
     "action_executed",
     "action_failed",
     "action_dry_run",
+    "action_awaiting_human",
     "memory_recalled",
     "memory_written",
     "memory_rejected",
@@ -558,7 +559,9 @@ class ModelEvalResponse(BaseModel):
     truncated: bool = False
 
 
-ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
+ActionStatus = Literal[
+    "proposed", "approved", "rejected", "executed", "blocked", "failed", "awaiting_human"
+]
 ActionRisk = Literal["low", "medium", "high"]
 
 

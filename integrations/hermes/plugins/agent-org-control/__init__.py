@@ -1174,6 +1174,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_approve_command(stripped[len("approve "):].strip())
         if stripped.lower().startswith("execute "):
             return _handle_execute_command(stripped[len("execute "):].strip())
+        if stripped.lower().startswith("resume "):
+            return _handle_resume_command(stripped[len("resume "):].strip())
         if stripped.lower().startswith("deny "):
             return _handle_deny_command(stripped[len("deny "):].strip())
         return _format_response(_post_org_request(raw_args))
@@ -1307,12 +1309,29 @@ def _safe_execute_output(output: dict[str, Any] | None) -> dict[str, Any] | None
     }
 
 
+def _format_paused_signup(action_id: str, action_type: str, raw_output: dict[str, Any]) -> str:
+    awaiting = _bounded_safe_text(raw_output.get("awaiting", ""), SAFE_ERROR_LIMIT, single_line=True)
+    note = _bounded_safe_text(raw_output.get("note", ""), SAFE_WORKFLOW_TEXT_LIMIT)
+    lines = [
+        f"paused [{action_id[:8]}] {action_type}",
+        "status: awaiting_human",
+        f"awaiting: {awaiting}" if awaiting else "awaiting: a step you must complete",
+    ]
+    if note:
+        lines.append(note)
+    lines.append(f"solve that one step in the live session, then /org resume {action_id}")
+    return "\n".join(lines).strip()
+
+
 def _format_execute_response(data: dict[str, Any]) -> str:
     action = data.get("action") if isinstance(data.get("action"), dict) else {}
-    output = _safe_execute_output(data.get("output") if isinstance(data.get("output"), dict) else None)
     action_id = str(action.get("action_id", ""))
     action_type = str(action.get("action_type", ""))
     status = str(action.get("status", ""))
+    raw_output = data.get("output") if isinstance(data.get("output"), dict) else {}
+    if status == "awaiting_human":
+        return _format_paused_signup(action_id, action_type, raw_output)
+    output = _safe_execute_output(raw_output or None)
     decision = action.get("decision") if isinstance(action.get("decision"), dict) else {}
     if output is None:
         reason = _bounded_safe_text(decision.get("reason", "execution did not return output"), SAFE_ERROR_LIMIT, single_line=True)
@@ -1359,6 +1378,29 @@ def _handle_execute_command(raw_args: str) -> str:
         return _format_execute_response(result)
     except Exception as error:
         return f"execute failed: {_safe_error(error)}"
+
+
+def _handle_resume_command(raw_args: str) -> str:
+    try:
+        action_id, resolve_error = _resolve_action_id(raw_args)
+        if not action_id:
+            if resolve_error == "ambiguous":
+                return "action ID prefix matched more than one action; use the full UUID from /org actions"
+            if resolve_error == "not_found":
+                return "action ID prefix was not found; run /org actions and copy the ID again"
+            return "usage: /org resume <action_id>"
+        human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
+        if not human_token:
+            return "Resume is not configured on this workstation. Run the local token setup script and restart Hermes."
+        result = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/actions/{action_id}/resume",
+            payload={"actor": "human", "reason": "resumed after solving the live step"},
+            extra_headers={HUMAN_TOKEN_HEADER: human_token},
+        )
+        return _format_execute_response(result)
+    except Exception as error:
+        return f"resume failed: {_safe_error(error)}"
 
 
 def _handle_deny_command(raw_args: str) -> str:

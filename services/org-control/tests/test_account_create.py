@@ -1,18 +1,20 @@
-"""account_create: the human-gated "create an account as me" executor.
+"""account_create: the human-gated, pausable "create an account as me" executor.
 
-The agent fills a signup form through the sandboxed browser worker, resolves credentials by
-environment-variable name (never an inlined secret), and hands off to the owner at any step it
-must not automate: a CAPTCHA, a verification, a payment or identity step, or a missing
-credential. It never solves a CAPTCHA or evades a bot check. These tests lock that contract,
-the step_up (human-token) gate, the secret-by-reference rule, and the redaction of the resolved
-secret out of the result and audit.
+The agent fills a signup as the owner through a persistent browser session, resolving
+credentials by environment-variable name (never an inlined secret), and PAUSES at any step it
+must not automate: a CAPTCHA or verification (a ``human`` step), or a credential whose env var
+is missing. On a pause the action becomes ``awaiting_human`` with the browser session kept open
+and a screenshot captured; the owner solves that one step live and resumes, continuing in the
+same context. The agent never solves a CAPTCHA or evades a bot check. These tests lock the
+contract, the step_up (human-token) gate on approve and resume, the secret-by-reference rule,
+the pause/resume lifecycle, and the redaction of the resolved secret out of the result.
 """
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from org_control.browser import BrowserExecutor
+from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
 from org_control.main import create_app
 from org_control.policies import _valid_account_create_payload
@@ -52,6 +54,62 @@ def _propose(client, payload, target="https://site.example/signup"):
     )
 
 
+def _approve(client, action_id):
+    return client.post(
+        f"/v1/actions/{action_id}/approve",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "ok"},
+    )
+
+
+class FakeSession:
+    """A fake persistent browser session: records calls, hands back stable session ids."""
+
+    def __init__(self):
+        self.started: list[tuple[str, str]] = []
+        self.batches: list[tuple[str, list]] = []
+        self.screenshots = 0
+        self.closed: list[str] = []
+        self._counter = 0
+        self.fail_on = ""
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(BrowserExecutor, "start_session", lambda _self, url: self.start(url))
+        monkeypatch.setattr(BrowserExecutor, "run_session_steps", lambda _self, sid, steps: self.run(sid, steps))
+        monkeypatch.setattr(BrowserExecutor, "session_screenshot", lambda _self, sid: self.shot(sid))
+        monkeypatch.setattr(BrowserExecutor, "close_session", lambda _self, sid: self.close(sid))
+        return self
+
+    def start(self, url):
+        if self.fail_on == "start":
+            raise BrowserExecutionError("worker refused session")
+        self._counter += 1
+        sid = f"sess-{self._counter}"
+        self.started.append((sid, url))
+        return {"session_id": sid, "final_url": url}
+
+    def run(self, sid, steps):
+        if self.fail_on == "run":
+            raise BrowserExecutionError("worker rejected steps")
+        self.batches.append((sid, steps))
+        return {"final_url": "https://site.example/step", "steps": []}
+
+    def shot(self, sid):
+        self.screenshots += 1
+        return {"screenshot_base64": "iVBORw0KGgo=", "screenshot_mime": "image/png"}
+
+    def close(self, sid):
+        self.closed.append(sid)
+        return {"closed": True}
+
+    def password_text(self):
+        for _sid, steps in self.batches:
+            for step in steps:
+                if step.get("selector") == "#password":
+                    return step.get("text")
+        return None
+
+
 # --- payload policy (deterministic, no model) ----------------------------------------
 
 
@@ -89,9 +147,7 @@ def test_captcha_solver_reference_is_rejected():
 def test_empty_or_oversized_step_lists_are_rejected():
     ok, _ = _valid_account_create_payload({"steps": []})
     assert ok is False
-    ok, reason = _valid_account_create_payload(
-        {"steps": [{"action": "click", "selector": "#x"}] * 17}
-    )
+    ok, reason = _valid_account_create_payload({"steps": [{"action": "click", "selector": "#x"}] * 17})
     assert ok is False
     assert "at most" in reason
 
@@ -102,7 +158,7 @@ def test_human_step_needs_a_reason():
     assert "reason" in reason
 
 
-# --- proposal gating -----------------------------------------------------------------
+# --- proposal and approval gating ----------------------------------------------------
 
 
 def test_account_create_requires_human_approval_and_rejects_non_https(tmp_path):
@@ -128,72 +184,12 @@ def test_account_create_cannot_execute_without_human_approval(tmp_path):
     assert blocked.json()["action"]["status"] == "proposed"
 
 
-# --- execution: form fill, secret resolution, redaction, handoff ---------------------
+# --- execution: full fill, secret resolution, redaction ------------------------------
 
 
-def _approve(client, action_id):
-    return client.post(
-        f"/v1/actions/{action_id}/approve",
-        headers={"X-Agent-Org-Human-Token": "human-token"},
-        json={"actor": "human", "reason": "ok"},
-    )
-
-
-def _workflow_response():
-    return {
-        "title": "Welcome",
-        "final_url": "https://site.example/welcome",
-        "text": "Account created.",
-        "status_code": 200,
-        "steps": [],
-        "truncated": False,
-        "screenshot_base64": None,
-        "screenshot_mime": None,
-    }
-
-
-def test_execution_resolves_secret_by_env_and_never_leaks_it(tmp_path, monkeypatch):
-    captured = {}
-
-    def fake_workflow(self, url, payload):
-        captured["url"] = url
-        captured["payload"] = payload
-        return _workflow_response()
-
-    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
+def test_full_signup_resolves_secret_by_env_and_never_leaks_it(tmp_path, monkeypatch):
+    fake = FakeSession().install(monkeypatch)
     monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
-    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
-
-    action = _propose(client, _signup_payload()).json()
-    _approve(client, action["action_id"])
-    executed = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
-
-    assert executed.status_code == 200
-    body = executed.json()
-    assert body["action"]["status"] == "executed"
-    # The worker received the resolved secret as a normal type step (sandboxed, loopback).
-    pw_step = next(s for s in captured["payload"]["steps"] if s["selector"] == "#password")
-    assert pw_step["text"] == "hunter2-actual-secret"
-    assert pw_step["action"] == "type"
-    # The result and the stored payload never carry the resolved secret; the payload keeps
-    # only the env-var name.
-    assert "hunter2-actual-secret" not in str(body["output"])
-    stored = client.get(f"/v1/actions/{action['action_id']}").json()
-    assert "hunter2-actual-secret" not in str(stored)
-    assert stored["payload"]["steps"][1]["env_var"] == "SIGNUP_PASSWORD"
-    assert body["output"]["human_handoff_required"] is False
-    assert body["output"]["filled_steps"] == 3
-
-
-def test_missing_credential_becomes_a_handoff_not_a_guess(tmp_path, monkeypatch):
-    calls = {"n": 0}
-
-    def fake_workflow(self, url, payload):
-        calls["n"] += 1
-        return _workflow_response()
-
-    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
-    monkeypatch.delenv("SIGNUP_PASSWORD", raising=False)
     client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
 
     action = _propose(client, _signup_payload()).json()
@@ -201,14 +197,23 @@ def test_missing_credential_becomes_a_handoff_not_a_guess(tmp_path, monkeypatch)
     body = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"}).json()
 
     assert body["action"]["status"] == "executed"
-    assert body["output"]["human_handoff_required"] is True
-    assert any("SIGNUP_PASSWORD" in line for line in body["output"]["handoff"])
-    # Only the email step ran before the unresolved credential stopped the fill.
-    assert body["output"]["filled_steps"] == 1
+    assert body["output"]["status"] == "completed"
+    # The worker received the resolved secret as a normal type step in the session.
+    assert fake.password_text() == "hunter2-actual-secret"
+    assert len(fake.started) == 1 and len(fake.closed) == 1
+    # The result and the stored payload never carry the resolved secret; the payload keeps only
+    # the env-var name.
+    assert "hunter2-actual-secret" not in str(body["output"])
+    stored = client.get(f"/v1/actions/{action['action_id']}").json()
+    assert "hunter2-actual-secret" not in str(stored)
+    assert stored["payload"]["steps"][1]["env_var"] == "SIGNUP_PASSWORD"
 
 
-def test_captcha_human_step_stops_the_fill_and_hands_off(tmp_path, monkeypatch):
-    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", lambda self, url, payload: _workflow_response())
+# --- pause and resume lifecycle ------------------------------------------------------
+
+
+def test_captcha_human_step_pauses_with_session_open_and_screenshot(tmp_path, monkeypatch):
+    fake = FakeSession().install(monkeypatch)
     monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
     client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
 
@@ -223,18 +228,118 @@ def test_captcha_human_step_stops_the_fill_and_hands_off(tmp_path, monkeypatch):
     _approve(client, action["action_id"])
     body = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"}).json()
 
-    assert body["output"]["human_handoff_required"] is True
-    assert body["output"]["filled_steps"] == 1
-    assert "CAPTCHA" in body["output"]["note"]
+    # Paused: action awaiting_human, session NOT closed, screenshot captured for the owner.
+    assert body["action"]["status"] == "awaiting_human"
+    assert body["output"]["status"] == "awaiting_human"
+    assert body["output"]["pause_kind"] == "human"
+    assert body["output"]["screenshot_available"] is True
+    assert body["output"]["resume_index"] == 2
+    assert fake.screenshots == 1
+    assert fake.closed == []
+    # Only the email step ran before the pause.
+    assert fake.batches[0][1][0]["selector"] == "#email"
+
+
+def test_resume_continues_in_same_session_and_finishes(tmp_path, monkeypatch):
+    fake = FakeSession().install(monkeypatch)
+    monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+
+    payload = _signup_payload(
+        steps=[
+            {"action": "type", "selector": "#email", "text": "me@example.com"},
+            {"action": "human", "reason": "complete the CAPTCHA"},
+            {"action": "submit", "selector": "#create"},
+        ]
+    )
+    action = _propose(client, payload).json()
+    _approve(client, action["action_id"])
+    paused = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"}).json()
+    session_id = paused["output"]["session_id"]
+
+    resumed = client.post(
+        f"/v1/actions/{action['action_id']}/resume",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human", "reason": "solved the captcha"},
+    )
+    assert resumed.status_code == 200
+    body = resumed.json()
+    assert body["action"]["status"] == "executed"
+    assert body["output"]["status"] == "completed"
+    # Resume reused the SAME session (no second start) and ran the remaining submit, then closed.
+    assert len(fake.started) == 1
+    assert fake.batches[-1][0] == session_id
+    assert fake.batches[-1][1][0]["selector"] == "#create"
+    assert fake.closed == [session_id]
+
+
+def test_resume_requires_the_human_token(tmp_path, monkeypatch):
+    FakeSession().install(monkeypatch)
+    monkeypatch.setenv("SIGNUP_PASSWORD", "x")
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+    payload = _signup_payload(
+        steps=[{"action": "human", "reason": "captcha"}, {"action": "submit", "selector": "#create"}]
+    )
+    action = _propose(client, payload).json()
+    _approve(client, action["action_id"])
+    client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})
+
+    rejected = client.post(f"/v1/actions/{action['action_id']}/resume", json={"actor": "human"})
+    assert rejected.status_code == 401
+
+
+def test_resume_rejected_when_action_is_not_awaiting_human(tmp_path, monkeypatch):
+    FakeSession().install(monkeypatch)
+    monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+    action = _propose(client, _signup_payload()).json()
+    _approve(client, action["action_id"])
+    client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"})  # executes fully
+
+    body = client.post(
+        f"/v1/actions/{action['action_id']}/resume",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human"},
+    ).json()
+    assert body["output"] is None
+    assert "cannot resume" in body["action"]["decision"]["reason"]
+
+
+def test_missing_credential_pauses_and_resume_retries_after_provisioning(tmp_path, monkeypatch):
+    fake = FakeSession().install(monkeypatch)
+    monkeypatch.delenv("SIGNUP_PASSWORD", raising=False)
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+
+    action = _propose(client, _signup_payload()).json()
+    _approve(client, action["action_id"])
+    paused = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"}).json()
+
+    assert paused["action"]["status"] == "awaiting_human"
+    assert paused["output"]["pause_kind"] == "credential"
+    assert "SIGNUP_PASSWORD" in paused["output"]["awaiting"]
+    # Resume retries the password step (index 1), not after it.
+    assert paused["output"]["resume_index"] == 1
+
+    # Owner provisions the credential, then resumes; the signup completes.
+    monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
+    resumed = client.post(
+        f"/v1/actions/{action['action_id']}/resume",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human"},
+    ).json()
+    assert resumed["action"]["status"] == "executed"
+    assert fake.password_text() == "hunter2-actual-secret"
+
+
+# --- dry run and failure -------------------------------------------------------------
 
 
 def test_dry_run_executes_no_browser_call(tmp_path, monkeypatch):
-    def fake_workflow(self, url, payload):
-        raise AssertionError("dry run must not call the browser worker")
+    def boom(*args, **kwargs):
+        raise AssertionError("dry run must not touch the browser worker")
 
-    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
+    monkeypatch.setattr(BrowserExecutor, "start_session", boom)
     client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
-
     action = _propose(client, _signup_payload()).json()
     _approve(client, action["action_id"])
     dry = client.post(
@@ -247,12 +352,9 @@ def test_dry_run_executes_no_browser_call(tmp_path, monkeypatch):
 
 
 def test_browser_failure_is_recorded_as_failed_action(tmp_path, monkeypatch):
-    def fake_workflow(self, url, payload):
-        from org_control.browser import BrowserExecutionError
-
-        raise BrowserExecutionError("worker rejected the signup")
-
-    monkeypatch.setattr(BrowserExecutor, "workflow_public_url", fake_workflow)
+    fake = FakeSession()
+    fake.fail_on = "run"
+    fake.install(monkeypatch)
     monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
     client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
 

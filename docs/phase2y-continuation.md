@@ -219,10 +219,14 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   resolved secret lives only in the worker call; it never reaches the payload, result, audit,
   or a prompt. Where: `policies.py::_valid_account_create_payload` plus the proposal and
   execution branches; `actions.py::_run_account_create`; Telegram `/org signup <url> <json>`.
-  Tests: `test_account_create.py` (13), `test_hermes_plugin.py` signup tests (2). Full suite
-  385 green. Follow-up (Phase 3 Slice 3F): a credential and session vault so secrets are never
-  co-resident with untrusted fetching, and a persistent supervised session so the agent and the
-  owner can complete a CAPTCHA in the same browser context.
+  Tests: `test_account_create.py`, `test_hermes_plugin.py` signup tests. The executor is now a
+  pausable, persistent-session flow (Phase 3 Slice 3F): it pauses at a CAPTCHA or verification as
+  `awaiting_human` with the session kept open and a screenshot captured, and resumes via the
+  human-token-gated `POST /v1/actions/{id}/resume` (Telegram `/org resume`) in the same browser
+  context. Full suite 391 green. Remaining for usable live-solve lives in
+  `docs/phase3-autonomous-org.md` Slice 3F: the browser worker's persistent-session endpoints,
+  the Control Room live view, and the credential vault. The org never solves a CAPTCHA or evades
+  a bot check.
 
 - Original why: owner approved gated signup; the policy tier exists (`policies.py` allows
   proposal at `human` approval) but there is no executor, so approval leads nowhere.

@@ -1109,6 +1109,69 @@ def test_org_approve_subcommand_ignores_pasted_helper_text(monkeypatch):
     assert "Agent Org Local Test Page" in result
 
 
+_SAMPLE_PAUSED_SIGNUP = {
+    "action": {
+        **_SAMPLE_PROPOSED_ACTION,
+        "action_id": "13131313-0000-0000-0000-000000000013",
+        "action_type": "account_create",
+        "status": "awaiting_human",
+        "target": "https://site.example/signup",
+    },
+    "output": {
+        "status": "awaiting_human",
+        "pause_kind": "human",
+        "awaiting": "complete the CAPTCHA and email verification",
+        "note": "I filled what I safely could and paused with the browser open.",
+        "resume_index": 2,
+        "screenshot_available": True,
+    },
+}
+
+_SAMPLE_RESUMED_SIGNUP = {
+    "action": {**_SAMPLE_PAUSED_SIGNUP["action"], "status": "executed"},
+    "output": {"status": "completed", "filled_steps": 3},
+}
+
+
+def test_org_resume_subcommand_sends_human_token_and_renders_paused_then_done(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["headers"] = dict(request.header_items())
+        return FakeResponse(_SAMPLE_RESUMED_SIGNUP)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("resume 13131313-0000-0000-0000-000000000013")
+
+    assert captured["url"].endswith("/v1/actions/13131313-0000-0000-0000-000000000013/resume")
+    assert captured["headers"]["X-agent-org-human-token"] == "human-secret"
+    assert "executed [13131313]" in result
+
+
+def test_paused_signup_execute_formats_a_resume_prompt():
+    plugin = load_plugin()
+    rendered = plugin._format_execute_response(_SAMPLE_PAUSED_SIGNUP)
+    assert "paused [13131313]" in rendered
+    assert "awaiting: complete the CAPTCHA" in rendered
+    assert "/org resume 13131313-0000-0000-0000-000000000013" in rendered
+
+
+def test_org_resume_requires_human_token(monkeypatch):
+    plugin = load_plugin()
+    monkeypatch.delenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", raising=False)
+
+    def fake_urlopen(request, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("resume must not call org-control without the human token")
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+    result = plugin._handle_org_command("resume 13131313-0000-0000-0000-000000000013")
+    assert "not configured" in result
+
+
 def test_org_approve_subcommand_accepts_short_action_id(monkeypatch):
     plugin = load_plugin()
     captured_urls = []

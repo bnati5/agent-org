@@ -299,18 +299,48 @@ decision.
   workflow promotes end-to-end with canary evidence attached; demotion fires on a seeded
   violation. Granularity note: TLS means host-level (SNI) allowlisting, not URL-level.
 
-### Slice 3F: Credential and session vault. STATUS: OPEN
+### Slice 3F: Credential vault and supervised live-solve session. STATUS: IN PROGRESS
 
-- Goal: per-site logins for unattended workflows, with secrets never co-resident with untrusted
-  fetching and never inside a sandboxed worker (the no-tokens-in-workers invariant holds).
-- Where: a vault owned by org-control; browser profiles isolated per workflow; the browser worker
-  receives a reference by name (for example `username_env: RENTAL_SITE_USER`), never a raw
-  secret, reusing the `account_create` design already sketched in
-  `docs/phase2y-continuation.md` P8; redaction patterns reject secret-shaped payloads.
-- Done means: a promoted workflow logs into an allowlisted site using vaulted credentials with no
-  secret in any payload, audit record, prompt, or worker container; a profile used for login is
-  never the profile used for untrusted fetching; CAPTCHA blocks fail with a clear human handoff,
-  never an evasion attempt.
+- Goal: per-site logins for unattended workflows (secrets never co-resident with untrusted
+  fetching, never inside a sandboxed worker), and a persistent supervised browser session so the
+  agent does the whole signup or login as the owner and the owner solves only the one step the
+  agent must not automate (a CAPTCHA or a verification), live, in the same browser context. The
+  agent never solves a CAPTCHA or evades a bot check; that boundary is deliberate (a CAPTCHA is
+  the line between the owner acting through the agent and an attacker's bot), and it also protects
+  the owner's accounts from the bans that fingerprint-spoofing and solver farms trigger.
+
+- What landed (org-control orchestration, 2026-06-12, the connective tissue):
+  - A pausable `account_create`: the executor drives the signup through a persistent browser
+    session, fills every field it safely can (credentials resolved by env-var NAME), and at the
+    first `human` step (CAPTCHA or verification) or a missing credential it PAUSES: the session is
+    kept open, a screenshot is captured, and the action becomes `awaiting_human` with a resume
+    cursor. `actions.py::_run_account_create` (now session-based + pausable) and `resume`.
+  - The action lifecycle gained `awaiting_human` (`models.py` `ActionStatus`, `AuditEventType`),
+    a human-token-gated `POST /v1/actions/{id}/resume`, and the browser session client contract
+    (`browser.py`: `start_session`, `run_session_steps`, `session_screenshot`, `close_session`).
+  - Surfaces: Telegram `/org signup` to propose, `/org resume` to continue after solving. Tests:
+    `test_account_create.py` (16, incl. pause, resume in the same session, missing-credential
+    pause-and-retry, human-token gate, redaction), `test_hermes_plugin.py` resume tests (3).
+    Full suite 391 green.
+
+- Remaining work to make live-solve usable end to end:
+  1. Browser worker persistent sessions: implement the four `/v1/browser/session/*` endpoints on
+     a real Playwright persistent context (start, run steps, screenshot, close), keyed by a
+     bounded session id with an idle timeout, all egress still public-only through the existing
+     `services/egress-proxy`. The session is the long-lived state, so it rides Slice 3B's job
+     spine (a paused session is a durable job), not a blocking request.
+  2. Live view in the Control Room: render the `awaiting_human` action with the live page (a
+     screenshot-and-click relay, or a scoped interactive view) so the owner solves the CAPTCHA
+     in place, then a Resume control that calls `/api/actions/{id}/resume` (add this path to the
+     human-token injection in `nginx.conf` and `vite.config.ts`, like approve).
+  3. Credential vault: move env-referenced credentials into an org-control-owned vault so a
+     promoted, unattended login resolves them without an operator-set environment variable; the
+     profile used for login is never the profile used for untrusted fetching.
+
+- Done means: the owner proposes a signup, approves it, the agent fills everything and pauses at
+  the CAPTCHA showing it live, the owner solves only that, the agent resumes in the same session
+  and finishes; no secret in any payload, audit record, prompt, or worker container; no CAPTCHA
+  solving or bot-detection evasion anywhere.
 
 ### Slice 3G: Standing-goal scheduler. STATUS: OPEN
 

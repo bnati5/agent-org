@@ -874,4 +874,17 @@ def create_router(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
         return response
 
+    @router.post(
+        "/v1/actions/{action_id}/resume",
+        response_model=ActionExecuteResponse,
+        dependencies=[Depends(require_gateway_token), Depends(require_human_approval_token)],
+    )
+    def resume_action(action_id: str, request: ActionDecisionRequest) -> ActionExecuteResponse:
+        # Resuming a paused signup means the owner is present and just solved a CAPTCHA or
+        # verification live, so it carries the same human-approval token as approve.
+        response = actions.resume(action_id, request)
+        if response is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
+        return response
+
     return router
