@@ -118,6 +118,21 @@ Invoke-Step "Docker compose config" {
     docker compose config *> $null
 }
 
+Invoke-Step "Stack ownership guard" {
+    $existing = docker ps --all --filter "label=com.docker.compose.project=agent-org" --format "{{.ID}}" | Select-Object -First 1
+    if ($existing) {
+        $labels = docker inspect $existing --format '{{json .Config.Labels}}' | ConvertFrom-Json
+        $ownerDir = ([string]$labels.'com.docker.compose.project.working_dir').TrimEnd('\')
+        $hereDir = (Get-Location).Path.TrimEnd('\')
+        if ($ownerDir -and ($ownerDir -ne $hereDir) -and ($env:AGENT_ORG_ALLOW_STACK_TAKEOVER -ne "1")) {
+            Fail ("The agent-org stack is owned by $ownerDir but verification is running from $hereDir. " +
+                "docker compose up from here would re-point the runtime bind mounts at this checkout and break " +
+                "the running stack when this directory is cleaned. Run verification from the owning checkout, " +
+                "or set AGENT_ORG_ALLOW_STACK_TAKEOVER=1 and recreate the stack from the canonical checkout afterwards.")
+        }
+    }
+}
+
 Invoke-Step "Docker build and start" {
     docker compose up -d --build
     if ($LASTEXITCODE -ne 0) {
