@@ -18,6 +18,7 @@ from org_control.research.grounding import (
     value_consistent_with_quote,
 )
 from org_control.research.models import (
+    AcquisitionObstacle,
     EvidenceRecord,
     EvidenceSet,
     FetchedDoc,
@@ -50,6 +51,7 @@ from org_control.research.spec import (
 from org_control.research.verify import chain_of_verification, rank_score, verdict_for, verify_records
 
 __all__ = [
+    "AcquisitionObstacle",
     "EvidenceRecord",
     "EvidenceSet",
     "FetchedDoc",

@@ -106,6 +106,9 @@ class FakePage:
         self.emit_post_during_settle = emit_post_during_settle
         self.events: dict[str, Any] = {}
         self.routes: list[FakeRoute] = []
+        self.scroll_scripts: list[str] = []
+        self.waited_ms: list[int] = []
+        self.load_states: list[str] = []
 
     def on(self, event: str, handler: Any) -> None:
         self.events[event] = handler
@@ -127,7 +130,10 @@ class FakePage:
     async def title(self) -> str:
         return "Long page title"
 
-    async def evaluate(self, script: str) -> dict[str, Any]:
+    async def evaluate(self, script: str) -> Any:
+        if "scrollBy" in script or "scrollTo" in script:
+            self.scroll_scripts.append(script)
+            return None
         assert "querySelector" in script
         return {
             "markdown": "# Long page title\n\nVisible text that is intentionally long",
@@ -150,11 +156,15 @@ class FakePage:
         return FakeLocator("", self.context, selector)
 
     async def wait_for_load_state(self, state: str, timeout: int) -> None:
+        self.load_states.append(state)
         if self.emit_post_during_settle:
             route = FakeRoute(FakeRequest("https://public.example/settle", method="POST"))
             await self.context.route_handler(route)
             self.context.post_action_routes.append(route)
         return None
+
+    async def wait_for_timeout(self, ms: int) -> None:
+        self.waited_ms.append(ms)
 
     async def screenshot(self, **kwargs: Any) -> bytes:
         return b"jpeg-bytes"
@@ -324,6 +334,55 @@ def test_extract_is_read_only_and_bounds_markdown() -> None:
         assert result.screenshot_mime == "image/jpeg"
         assert result.screenshot_base64 == "anBlZy1ieXRlcw=="
         assert context.closed is True
+
+    asyncio.run(run())
+
+
+def test_extract_settles_and_scrolls_for_lazy_loaded_content() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        settings = Settings(extract_settle_ms=1_000, extract_scroll_steps=3, extract_scroll_wait_ms=200)
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        await reader.extract("https://public.example/listings")
+        page = browser.contexts[0].page
+        assert page is not None
+
+        assert "networkidle" in page.load_states
+        scroll_by = [script for script in page.scroll_scripts if "scrollBy" in script]
+        scroll_top = [script for script in page.scroll_scripts if "scrollTo" in script]
+        assert len(scroll_by) == 3
+        assert len(scroll_top) == 1
+        assert page.waited_ms == [200, 200, 200]
+
+    asyncio.run(run())
+
+
+def test_extract_skips_settle_and_scroll_when_disabled() -> None:
+    async def run() -> None:
+        browser = FakeBrowser()
+        settings = Settings(extract_settle_ms=0, extract_scroll_steps=0)
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        await reader.extract("https://public.example/article")
+        page = browser.contexts[0].page
+        assert page is not None
+
+        assert "networkidle" not in page.load_states
+        assert page.scroll_scripts == []
+        assert page.waited_ms == []
+
+    asyncio.run(run())
+
+
+def test_extract_uses_its_own_larger_deadline() -> None:
+    async def run() -> None:
+        browser = FakeBrowser(page_delay_seconds=0.2)
+        settings = Settings(extract_timeout_seconds=0.05, request_timeout_seconds=10.0)
+        reader = BrowserReader(browser, settings, policy=UrlPolicy(resolver=resolver))
+
+        with pytest.raises(BrowserReadTimeout):
+            await reader.extract("https://public.example/slow")
 
     asyncio.run(run())
 

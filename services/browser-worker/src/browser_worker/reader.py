@@ -191,7 +191,7 @@ class BrowserReader:
         context: BrowserContext | None = None
 
         try:
-            async with asyncio.timeout(self._settings.request_timeout_seconds):
+            async with asyncio.timeout(self._settings.extract_timeout_seconds):
                 await self._policy.validate(url)
                 context = await self._new_context()
                 return await self._extract_in_context(context, url, include_screenshot)
@@ -356,6 +356,9 @@ class BrowserReader:
         )
         if response is None:
             raise BrowserReadError("navigation did not return an HTTP response")
+
+        await self._policy.validate(page.url)
+        await self._settle_dynamic_content(page)
 
         final_url = page.url
         await self._policy.validate(final_url)
@@ -565,6 +568,27 @@ class BrowserReader:
             screenshot_base64=screenshot_base64,
             screenshot_mime=screenshot_mime,
         )
+
+    async def _settle_dynamic_content(self, page: Page) -> None:
+        """Let client-rendered pages finish loading, then scroll to trigger lazy content.
+
+        Listing portals render their results from JavaScript after domcontentloaded and
+        lazy-load more as the user scrolls; extracting before that yields a thin shell.
+        Every request this provokes still flows through the RequestGuard, so it stays
+        GET/HEAD-only and inside the per-page request budget. Failures here degrade to
+        extracting whatever has rendered so far, never to an error.
+        """
+
+        if self._settings.extract_settle_ms > 0:
+            with suppress(PlaywrightTimeoutError, PlaywrightError):
+                await page.wait_for_load_state("networkidle", timeout=self._settings.extract_settle_ms)
+        for _ in range(self._settings.extract_scroll_steps):
+            with suppress(PlaywrightError):
+                await page.evaluate("() => window.scrollBy(0, window.innerHeight)")
+                await page.wait_for_timeout(self._settings.extract_scroll_wait_ms)
+        if self._settings.extract_scroll_steps > 0:
+            with suppress(PlaywrightError):
+                await page.evaluate("() => window.scrollTo(0, 0)")
 
     async def _new_context(self) -> BrowserContext:
         options: dict[str, Any] = {

@@ -34,6 +34,9 @@ class ResearchReport(BaseModel):
     coverage_notes: list[str] = Field(default_factory=list)
     next_search_plan: list[str] = Field(default_factory=list)
     questions_for_user: list[str] = Field(default_factory=list)
+    # Proactive next steps: what getting further requires (supervised session, login,
+    # longer budget), never a bare cannot. Built deterministically by the pipeline.
+    requirements: list[str] = Field(default_factory=list)
     rounds_run: int = 0
 
 
@@ -93,6 +96,7 @@ def report_payload(
         "coverage_notes": [sanitize(note) for note in report.coverage_notes[:10]],
         "next_search_plan": report.next_search_plan[:10],
         "questions_for_user": [sanitize(question) for question in report.questions_for_user[:5]],
+        "requirements": [sanitize(item) for item in report.requirements[:6]],
         "rounds_run": report.rounds_run,
     }
 
@@ -156,7 +160,11 @@ def format_report_text(payload: dict) -> str:
         lines.append(f"Could not verify ({len(leads)}), leads only, not confirmed:")
         for record in leads[:5]:
             lines.append(f"- {record.get('title', '')}: {record.get('primary_url', '')}")
-    for key, label in (("coverage_notes", "Coverage:"), ("questions_for_user", "Questions for you:")):
+    for key, label in (
+        ("coverage_notes", "Coverage:"),
+        ("requirements", "To get further, this needs:"),
+        ("questions_for_user", "Questions for you:"),
+    ):
         items = payload.get(key) if isinstance(payload.get(key), list) else []
         if items:
             lines.append("")

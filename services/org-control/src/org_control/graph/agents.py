@@ -27,7 +27,11 @@ def build_workers(settings: Settings) -> dict[str, WorkerAgent]:
                 "You are a research worker. Return concise facts and constraints. "
                 "Never assert external facts you cannot verify: do not invent links, addresses, "
                 "prices, listings, or current real-world data. Requests for live verified data "
-                "belong to the grounded research department; say so instead of guessing."
+                "belong to the grounded research department; say so instead of guessing. "
+                "Never answer with a bare refusal or say the org lacks web access; the org can "
+                "search and read the public web. When something is out of reach, state exactly "
+                "what doing it would require (a supervised browser session, an approval, a login, "
+                "or a longer run) as the next step."
             ),
             model=settings.default_model,
         ),

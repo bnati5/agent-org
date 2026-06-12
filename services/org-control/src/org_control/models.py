@@ -343,6 +343,7 @@ class ResearchRunResponse(BaseModel):
     coverage_notes: list[str] = Field(default_factory=list)
     next_search_plan: list[str] = Field(default_factory=list)
     questions_for_user: list[str] = Field(default_factory=list)
+    requirements: list[str] = Field(default_factory=list)
     rounds_run: int = 0
 
 
