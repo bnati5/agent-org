@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from org_control.browser import BrowserExecutionError, BrowserExecutor
 from org_control.config import Settings
 from org_control.research.grounding import normalize_url
-from org_control.research.models import FetchedDoc
+from org_control.research.models import AcquisitionObstacle, FetchedDoc, ObstacleKind
 from org_control.research.planner import SubQuery
 from org_control.search import SearchExecutionError, SearchExecutor
 
@@ -144,6 +144,51 @@ def _detail_links(raw_links: object, page_url: str, cap: int) -> list[str]:
     return picked
 
 
+_PAGINATION_URL = re.compile(r"(?:[?&](?:page|p|pg|start|offset)=\d+|/page[/-]\d+)", re.IGNORECASE)
+_PAGINATION_TEXT = {"next", "next page", "more", "more results", "load more", ">", ">>"}
+
+# Below this many characters a fetched page almost certainly rendered a shell without its
+# data (client-side app, consent wall, or soft block); the page is still used, but the
+# host is reported as an obstacle so the requirements section can say what would fix it.
+_THIN_DOC_CHARS = 400
+
+
+def _pagination_links(raw_links: object, page_url: str, cap: int) -> list[str]:
+    """Pick same-site pagination links so an index page yields its later result pages.
+
+    A search result page usually shows 10 to 25 of hundreds of listings; the rest sit
+    behind "next page" links. ``normalize_url`` keeps query strings, so ``?page=2``
+    candidates dedupe as distinct pages.
+    """
+
+    base_host = normalize_url(page_url).split("/", 1)[0].split("?", 1)[0]
+    page_key = normalize_url(page_url)
+    picked: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(raw_links, list):
+        return picked
+    for item in raw_links:
+        if isinstance(item, dict):
+            url = str(item.get("url", "")).strip()
+            text = " ".join(str(item.get("text", "")).split()).casefold()
+        else:
+            url = str(item or "").strip()
+            text = ""
+        key = normalize_url(url)
+        if not key or key in seen or key == page_key:
+            continue
+        host = key.split("/", 1)[0].split("?", 1)[0]
+        if host != base_host:
+            continue
+        if not (_PAGINATION_URL.search(url) or text in _PAGINATION_TEXT):
+            continue
+        seen.add(key)
+        picked.append(url)
+        if len(picked) >= cap:
+            break
+    return picked
+
+
 @dataclass
 class WebAcquisition:
     settings: Settings
@@ -155,9 +200,33 @@ class WebAcquisition:
         # Detail links discovered on fetched index pages, drained by the next search round.
         self._link_pool: list[str] = []
         self._pooled_seen: set[str] = set()
+        self._obstacles: list[AcquisitionObstacle] = []
+        self._obstacle_keys: set[tuple[str, str]] = set()
 
     def _now_iso(self) -> str:
         return (self.now or datetime.now(UTC)).isoformat()
+
+    def _note_obstacle(self, url: str, kind: ObstacleKind) -> None:
+        host = normalize_url(url).split("/", 1)[0].split("?", 1)[0]
+        if not host:
+            return
+        key = (host, kind)
+        if key in self._obstacle_keys or len(self._obstacles) >= 12:
+            return
+        self._obstacle_keys.add(key)
+        self._obstacles.append(AcquisitionObstacle(host=host, kind=kind))
+
+    def obstacles(self) -> list[AcquisitionObstacle]:
+        """What blocked acquisition this run, for the report's requirements section."""
+
+        return list(self._obstacles)
+
+    def _pool_links(self, links: list[str]) -> None:
+        for link in links:
+            link_key = normalize_url(link)
+            if link_key and link_key not in self._pooled_seen:
+                self._pooled_seen.add(link_key)
+                self._link_pool.append(link)
 
     def search_fn(self, subqueries: list[SubQuery]) -> list[str]:
         """Return candidate URLs: discovered detail links first, then SearXNG results.
@@ -200,16 +269,22 @@ class WebAcquisition:
             try:
                 data = self.browser.extract_public_url(url)
             except BrowserExecutionError:
+                self._note_obstacle(url, "fetch_failed")
                 continue
             text = str(data.get("markdown") or data.get("text") or "")
-            if not text.strip() or page_is_blocked(text):
-                continue
             final_url = str(data.get("final_url") or url)
-            for link in _detail_links(data.get("links"), final_url, cap=8):
-                link_key = normalize_url(link)
-                if link_key and link_key not in self._pooled_seen:
-                    self._pooled_seen.add(link_key)
-                    self._link_pool.append(link)
+            if page_is_blocked(text):
+                self._note_obstacle(final_url, "bot_blocked")
+                continue
+            if not text.strip():
+                self._note_obstacle(final_url, "thin_content")
+                continue
+            if len(text.strip()) < _THIN_DOC_CHARS:
+                # Keep the page (a thin page can still verify a field) but report the host
+                # so the requirements section can offer a supervised session.
+                self._note_obstacle(final_url, "thin_content")
+            self._pool_links(_detail_links(data.get("links"), final_url, cap=8))
+            self._pool_links(_pagination_links(data.get("links"), final_url, cap=2))
             docs.append(
                 FetchedDoc(
                     url=final_url,

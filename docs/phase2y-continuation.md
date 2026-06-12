@@ -274,6 +274,40 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
   (redaction collapses whitespace; matching is whitespace-insensitive so behavior is correct,
   the comment is not).
 
+### P14. Interactive acquisition depth + proactive requirements contract. STATUS: DONE 2026-06-11
+
+- Why: two live gaps. First, JS-heavy listing portals render their results after
+  domcontentloaded and lazy-load more on scroll, so the browser worker extracted thin shells
+  (the accepted limitation in P12 was larger than it needed to be). Second, the owner's
+  direction is that the org must never answer with a bare cannot; a blocked source must
+  become a stated requirement ("getting further needs X"), not a silent coverage gap.
+- What landed:
+  1. Browser worker extract now settles client-rendered pages (networkidle wait, bounded by
+     `BROWSER_EXTRACT_SETTLE_MS`) and scrolls to trigger lazy-loaded results
+     (`BROWSER_EXTRACT_SCROLL_STEPS`, `BROWSER_EXTRACT_SCROLL_WAIT_MS`) under its own larger
+     deadline (`BROWSER_EXTRACT_TIMEOUT_SECONDS`). Every provoked request still flows through
+     the RequestGuard: GET/HEAD only, request budget capped. Tests:
+     `test_extract_settles_and_scrolls_for_lazy_loaded_content`,
+     `test_extract_skips_settle_and_scroll_when_disabled`,
+     `test_extract_uses_its_own_larger_deadline` (browser-worker suite). The org-control
+     browser client timeout default rose to 45s to outlast the worker deadline.
+  2. Acquisition follows same-site pagination links from index pages (cap 2 per page) into
+     the existing link pool, so later result pages are fetched in the next round. Tests:
+     `test_pagination_links_picks_same_site_page_params_and_next_text`,
+     `test_fetch_fn_pools_pagination_links_for_the_next_round`.
+  3. Acquisition records per-host obstacles (`bot_blocked`, `fetch_failed`, `thin_content`)
+     instead of dropping failures silently; `run_research` accepts an `obstacles_fn` and the
+     report gains a deterministic `requirements` list stating what getting further needs and
+     which approval unlocks it (supervised session, step_up login, retry budget). CAPTCHA
+     bypass is never offered. Rendered in `format_report_text`, the Hermes formatter
+     ("to get further, this needs:"), the API response model, and the Control Room panel.
+     Tests: `test_research_proactive_acquisition.py` (18 tests),
+     `test_org_research_command_posts_topic_and_formats_grounded_report` (extended).
+  4. The free-form research_worker prompt and the Hermes research tool description now state
+     the org HAS web access and must answer with requirements, never a bare refusal.
+- Done means: full org-control suite green (354), browser-worker suite green (68), Control
+  Room build green. A live re-smoke after deploy is the remaining proof on the real stack.
+
 ### P12. Known accepted limitations (documented on purpose, revisit later)
 
 - Multi-record pages skip self-consistency voting (sample alignment across k samples is

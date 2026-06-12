@@ -627,6 +627,7 @@ def _safe_research_response(data: dict[str, Any]) -> dict[str, Any]:
         "could_not_verify": _records("could_not_verify"),
         "coverage_notes": _notes("coverage_notes"),
         "questions_for_user": _notes("questions_for_user"),
+        "requirements": _notes("requirements"),
         "rounds_run": int(data.get("rounds_run", 0) or 0),
     }
 
@@ -700,6 +701,12 @@ def _format_research_response(data: dict[str, Any]) -> str:
         lines.append("coverage:")
         for note in notes:
             lines.append(f"- {note}")
+    requirements = data.get("requirements") if isinstance(data.get("requirements"), list) else []
+    if requirements:
+        lines.append("")
+        lines.append("to get further, this needs:")
+        for item in requirements:
+            lines.append(f"- {item}")
     questions = data.get("questions_for_user") if isinstance(data.get("questions_for_user"), list) else []
     if questions:
         lines.append("")
@@ -1395,7 +1402,10 @@ def register(ctx):
             "Run grounded deep research through org-control: searches the public web, fetches and "
             "verifies sources, and returns only results whose facts are quoted from fetched pages. "
             "Use this for any request to find, compare, or verify real-world items such as rentals, "
-            "products, services, or facts. Slow but verified; unverifiable fields come back Unknown."
+            "products, services, or facts. Slow but verified; unverifiable fields come back Unknown. "
+            "You DO have live web access through this tool; never tell the user you cannot browse "
+            "or search the web. If something stays out of reach, relay the report's requirements "
+            "section, which states exactly what getting further needs."
         ),
         "parameters": {
             "type": "object",

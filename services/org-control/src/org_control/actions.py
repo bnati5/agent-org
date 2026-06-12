@@ -473,6 +473,7 @@ class ActionLedger:
                         research_request,
                         search_fn=acquisition.search_fn,
                         fetch_fn=acquisition.fetch_fn,
+                        obstacles_fn=acquisition.obstacles,
                         llm=self.llm or LLMClient(self.settings),
                         settings=self.settings,
                     )

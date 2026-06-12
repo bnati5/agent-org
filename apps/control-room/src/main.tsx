@@ -189,6 +189,7 @@ type ResearchRunResult = {
   coverage_notes: string[];
   next_search_plan: string[];
   questions_for_user: string[];
+  requirements: string[];
   rounds_run: number;
 };
 
@@ -2559,6 +2560,14 @@ function ResearchPanel({
                 <div className="opportunity-candidates">
                   {selected.coverage_notes.map((note, index) => (
                     <p key={`${selected.action_id}-note-${index}`}>{summarizeText(note, 170)}</p>
+                  ))}
+                </div>
+              )}
+              {(selected.requirements || []).length > 0 && (
+                <div className="opportunity-candidates">
+                  <p><strong>To get further, this needs:</strong></p>
+                  {(selected.requirements || []).map((item, index) => (
+                    <p key={`${selected.action_id}-req-${index}`}>{summarizeText(item, 220)}</p>
                   ))}
                 </div>
               )}

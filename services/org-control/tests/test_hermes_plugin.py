@@ -1433,6 +1433,11 @@ _SAMPLE_RESEARCH_RESPONSE = {
     "coverage_notes": ["verified 1 of a target 3"],
     "next_search_plan": [],
     "questions_for_user": ["Several sources did not state: gym."],
+    "requirements": [
+        "blocked by anti-bot protection: portal.example. Getting further requires a supervised "
+        "browser session you approve, or an operator-provided account login (a step_up action). "
+        "CAPTCHA bypass is never attempted."
+    ],
     "rounds_run": 2,
 }
 
@@ -1464,6 +1469,9 @@ def test_org_research_command_posts_topic_and_formats_grounded_report(monkeypatc
     assert "gym: Unknown" in output
     assert "could not verify" in output
     assert "Thin Portal Page" in output
+    # Proactive contract: a blocked source becomes a stated requirement, not a bare cannot.
+    assert "to get further, this needs:" in output
+    assert "supervised browser session" in output
 
 
 def test_org_research_command_requires_topic(monkeypatch):

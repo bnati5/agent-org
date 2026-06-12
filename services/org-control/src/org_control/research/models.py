@@ -55,6 +55,21 @@ def clamp_text(value: object, limit: int) -> str:
     return _bounded(value, limit)
 
 
+ObstacleKind = Literal["bot_blocked", "fetch_failed", "thin_content"]
+
+
+class AcquisitionObstacle(BaseModel):
+    """One reason a source could not contribute evidence this run, keyed by host.
+
+    The proactive-requirements contract turns these into "getting further requires X"
+    lines in the report, so a blocked source becomes a concrete next step for the user,
+    never a silent gap or a bare cannot.
+    """
+
+    host: str
+    kind: ObstacleKind
+
+
 class FieldClaim(BaseModel):
     """One field of a result plus the evidence that backs it."""
 

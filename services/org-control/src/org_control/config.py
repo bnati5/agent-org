@@ -38,7 +38,8 @@ class Settings:
     memory_history_char_limit: int = 1800
     memory_history_storage_turn_limit: int = 200
     browser_worker_url: str = "http://browser-worker:8100"
-    browser_worker_timeout_seconds: int = 30
+    # Must outlast the browser worker extract deadline (settle + lazy-load scrolling).
+    browser_worker_timeout_seconds: int = 45
     browser_worker_response_max_bytes: int = 128_000
     extract_clean_markdown_max_chars: int = 45_000
     search_provider_url: str = "http://searxng:8080"
@@ -125,7 +126,7 @@ def get_settings() -> Settings:
         memory_history_char_limit=_int_env("MEMORY_HISTORY_CHAR_LIMIT", 1800),
         memory_history_storage_turn_limit=_int_env("MEMORY_HISTORY_STORAGE_TURN_LIMIT", 200),
         browser_worker_url=os.getenv("BROWSER_WORKER_URL", "http://browser-worker:8100"),
-        browser_worker_timeout_seconds=_int_env("BROWSER_WORKER_TIMEOUT_SECONDS", 30),
+        browser_worker_timeout_seconds=_int_env("BROWSER_WORKER_TIMEOUT_SECONDS", 45),
         browser_worker_response_max_bytes=_int_env("BROWSER_WORKER_RESPONSE_MAX_BYTES", 128_000),
         extract_clean_markdown_max_chars=_int_env("EXTRACT_CLEAN_MARKDOWN_MAX_CHARS", 45_000),
         search_provider_url=os.getenv("SEARCH_PROVIDER_URL", "http://searxng:8080"),

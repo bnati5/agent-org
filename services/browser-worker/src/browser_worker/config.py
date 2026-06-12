@@ -19,6 +19,13 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
+def _non_negative_int(name: str, default: int) -> int:
+    value = int(os.getenv(name, str(default)))
+    if value < 0:
+        raise ValueError(f"{name} must be zero or positive")
+    return value
+
+
 def _optional_http_proxy(name: str) -> str | None:
     value = os.getenv(name, "").strip()
     if not value:
@@ -34,6 +41,12 @@ def _optional_http_proxy(name: str) -> str | None:
 @dataclass(frozen=True, slots=True)
 class Settings:
     request_timeout_seconds: float = 15.0
+    # Extract gets its own, larger deadline: it settles client-rendered pages and scrolls
+    # for lazy-loaded results, which read/act/workflow do not need.
+    extract_timeout_seconds: float = 30.0
+    extract_settle_ms: int = 2_500
+    extract_scroll_steps: int = 8
+    extract_scroll_wait_ms: int = 350
     navigation_timeout_ms: int = 10_000
     text_timeout_ms: int = 3_000
     close_timeout_seconds: float = 2.0
@@ -55,6 +68,10 @@ class Settings:
     def from_env(cls) -> Settings:
         return cls(
             request_timeout_seconds=_positive_float("BROWSER_READ_TIMEOUT_SECONDS", 15.0),
+            extract_timeout_seconds=_positive_float("BROWSER_EXTRACT_TIMEOUT_SECONDS", 30.0),
+            extract_settle_ms=_non_negative_int("BROWSER_EXTRACT_SETTLE_MS", 2_500),
+            extract_scroll_steps=_non_negative_int("BROWSER_EXTRACT_SCROLL_STEPS", 8),
+            extract_scroll_wait_ms=_positive_int("BROWSER_EXTRACT_SCROLL_WAIT_MS", 350),
             navigation_timeout_ms=_positive_int("BROWSER_NAVIGATION_TIMEOUT_MS", 10_000),
             text_timeout_ms=_positive_int("BROWSER_TEXT_TIMEOUT_MS", 3_000),
             close_timeout_seconds=_positive_float("BROWSER_CLOSE_TIMEOUT_SECONDS", 2.0),

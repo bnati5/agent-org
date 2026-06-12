@@ -23,7 +23,7 @@ from org_control.config import Settings
 from org_control.llm import LLMClient
 from org_control.research.extract import propose_records
 from org_control.research.grounding import GroundingGuard, apply_grounding_guard, normalize_url
-from org_control.research.models import EvidenceRecord, EvidenceSet, FetchedDoc
+from org_control.research.models import AcquisitionObstacle, EvidenceRecord, EvidenceSet, FetchedDoc
 from org_control.research.planner import SubQuery, build_plan
 from org_control.research.report import ResearchReport, VerifiedRecord
 from org_control.research.spec import ResearchSpec, compile_spec
@@ -31,6 +31,7 @@ from org_control.research.verify import chain_of_verification, verify_records
 
 SearchFn = Callable[[list[SubQuery]], list[str]]
 FetchFn = Callable[[list[str]], list[FetchedDoc]]
+ObstaclesFn = Callable[[], list[AcquisitionObstacle]]
 
 
 def _unverified_required(verified: list[VerifiedRecord], spec: ResearchSpec) -> list[str]:
@@ -67,6 +68,54 @@ def _coverage_notes(verified: list[VerifiedRecord], spec: ResearchSpec, provenan
     return notes
 
 
+def _requirements(
+    obstacles: list[AcquisitionObstacle], verified: list[VerifiedRecord], spec: ResearchSpec
+) -> list[str]:
+    """Turn acquisition obstacles and evidence gaps into concrete next-step requirements.
+
+    The contract is proactive: the report never just says a source failed, it says what
+    getting further requires and which approval unlocks it. Built deterministically in
+    code so the behavior never depends on a model's mood. The damage-prevention line is
+    restated where it applies: CAPTCHA bypass is never offered as an unlock.
+    """
+
+    def hosts(kind: str) -> list[str]:
+        return sorted({item.host for item in obstacles if item.kind == kind})[:4]
+
+    requirements: list[str] = []
+    blocked = hosts("bot_blocked")
+    if blocked:
+        requirements.append(
+            "blocked by anti-bot protection: "
+            + ", ".join(blocked)
+            + ". Getting further requires a supervised browser session you approve, or an "
+            "operator-provided account login (a step_up action). CAPTCHA bypass is never attempted."
+        )
+    thin = hosts("thin_content")
+    if thin:
+        requirements.append(
+            "served little readable content to the automated browser: "
+            + ", ".join(thin)
+            + ". A supervised browser session would see what a human sees on these sites."
+        )
+    failed = hosts("fetch_failed")
+    if failed:
+        requirements.append(
+            "could not be fetched this run: "
+            + ", ".join(failed)
+            + ". A retry or a longer run budget is required."
+        )
+    missing = _unverified_required(verified, spec)
+    if missing:
+        requirements.append(
+            "not stated on the public pages fetched: "
+            + ", ".join(missing)
+            + ". Confirming these requires the provider's own page through a supervised "
+            "session, or asking the provider directly."
+        )
+    return requirements[:6]
+
+
 def _questions_for_user(verified: list[VerifiedRecord], spec: ResearchSpec) -> list[str]:
     missing = _unverified_required(verified, spec)
     questions: list[str] = []
@@ -84,6 +133,7 @@ def run_research(
     *,
     search_fn: SearchFn,
     fetch_fn: FetchFn,
+    obstacles_fn: ObstaclesFn | None = None,
     llm: LLMClient | None = None,
     settings: Settings | None = None,
     now: datetime | None = None,
@@ -167,6 +217,7 @@ def run_research(
     good = [item for item in verified if item.verdict == "verified"][: spec.max_results]
     could_not = [item for item in verified if item.verdict != "verified"]
     provenance = [doc.url for doc in docs_by_url.values()]
+    obstacles = obstacles_fn() if obstacles_fn is not None else []
 
     return ResearchReport(
         objective=spec.objective,
@@ -177,5 +228,6 @@ def run_research(
         coverage_notes=plan.notes + _coverage_notes(verified, spec, len(provenance)),
         next_search_plan=[sq.query for sq in plan.subqueries[:8]],
         questions_for_user=_questions_for_user(verified, spec),
+        requirements=_requirements(obstacles, verified, spec),
         rounds_run=rounds_run,
     )
