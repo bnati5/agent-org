@@ -72,6 +72,7 @@ class FakeSession:
         self.closed: list[str] = []
         self._counter = 0
         self.fail_on = ""
+        self.challenge = None
 
     def install(self, monkeypatch):
         monkeypatch.setattr(BrowserExecutor, "start_session", lambda _self, url: self.start(url))
@@ -92,6 +93,10 @@ class FakeSession:
         if self.fail_on == "run":
             raise BrowserExecutionError("worker rejected steps")
         self.batches.append((sid, steps))
+        if self.challenge is not None:
+            blocked = {"blocked": True, "challenge": self.challenge, "completed_steps": len(steps)}
+            self.challenge = None  # only the first batch is blocked; resume proceeds
+            return blocked
         return {"final_url": "https://site.example/step", "steps": []}
 
     def shot(self, sid):
@@ -273,6 +278,35 @@ def test_resume_continues_in_same_session_and_finishes(tmp_path, monkeypatch):
     assert fake.closed == [session_id]
 
 
+def test_worker_reported_challenge_auto_pauses_without_a_premarked_step(tmp_path, monkeypatch):
+    # No human step in the payload: the agent tries the flow with a real browser, and only
+    # pauses because the worker reports a live interactive challenge mid-run.
+    fake = FakeSession()
+    fake.challenge = "image CAPTCHA appeared"
+    fake.install(monkeypatch)
+    monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+
+    action = _propose(client, _signup_payload()).json()
+    _approve(client, action["action_id"])
+    body = client.post(f"/v1/actions/{action['action_id']}/execute", json={"actor": "org_control"}).json()
+
+    assert body["action"]["status"] == "awaiting_human"
+    assert body["output"]["pause_kind"] == "captcha"
+    assert "CAPTCHA" in body["output"]["awaiting"]
+    assert body["output"]["screenshot_available"] is True
+    assert fake.closed == []
+
+    # The owner solves it live and resumes; the same session finishes.
+    resumed = client.post(
+        f"/v1/actions/{action['action_id']}/resume",
+        headers={"X-Agent-Org-Human-Token": "human-token"},
+        json={"actor": "human"},
+    ).json()
+    assert resumed["action"]["status"] == "executed"
+    assert len(fake.started) == 1
+
+
 def test_resume_requires_the_human_token(tmp_path, monkeypatch):
     FakeSession().install(monkeypatch)
     monkeypatch.setenv("SIGNUP_PASSWORD", "x")
@@ -329,6 +363,34 @@ def test_missing_credential_pauses_and_resume_retries_after_provisioning(tmp_pat
     ).json()
     assert resumed["action"]["status"] == "executed"
     assert fake.password_text() == "hunter2-actual-secret"
+
+
+# --- the owner's task queue ----------------------------------------------------------
+
+
+def test_pending_tasks_lists_proposed_to_approve_and_paused_to_resume(tmp_path, monkeypatch):
+    fake = FakeSession().install(monkeypatch)
+    monkeypatch.setenv("SIGNUP_PASSWORD", "hunter2-actual-secret")
+    client = TestClient(create_app(_settings(tmp_path, human_approval_token="human-token")))
+
+    # One signup left proposed (needs approval), one paused at a CAPTCHA (needs resume).
+    proposed = _propose(client, _signup_payload()).json()
+    paused_payload = _signup_payload(
+        steps=[
+            {"action": "type", "selector": "#email", "text": "me@example.com"},
+            {"action": "human", "reason": "complete the CAPTCHA"},
+        ]
+    )
+    paused = _propose(client, paused_payload).json()
+    _approve(client, paused["action_id"])
+    client.post(f"/v1/actions/{paused['action_id']}/execute", json={"actor": "org_control"})
+
+    queue = client.get("/v1/tasks/pending").json()["items"]
+    by_id = {item["action_id"]: item for item in queue}
+    assert by_id[proposed["action_id"]]["needs"] == "approve"
+    assert by_id[paused["action_id"]]["needs"] == "resume"
+    assert "CAPTCHA" in by_id[paused["action_id"]]["awaiting"]
+    assert len(fake.started) == 1
 
 
 # --- dry run and failure -------------------------------------------------------------

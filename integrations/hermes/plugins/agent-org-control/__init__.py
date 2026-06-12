@@ -1170,6 +1170,8 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_memories()
         if stripped.lower() == "actions":
             return _handle_actions_command("")
+        if stripped.lower() == "tasks" or stripped.lower() == "queue":
+            return _handle_tasks_command("")
         if stripped.lower().startswith("approve "):
             return _handle_approve_command(stripped[len("approve "):].strip())
         if stripped.lower().startswith("execute "):
@@ -1196,6 +1198,34 @@ def _handle_actions_command(raw_args: str) -> str:
         return "\n".join(lines)
     except Exception as error:
         return f"actions command failed: {_safe_error(error)}"
+
+
+def _handle_tasks_command(raw_args: str) -> str:
+    """The owner's queue: everything waiting on a human, with the command to clear each."""
+
+    del raw_args
+    try:
+        data = _http_call("GET", f"{_org_control_url()}/v1/tasks/pending")
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not items:
+            return "your task queue is empty; nothing is waiting on you"
+        lines = [f"your task queue ({len(items)}):"]
+        for item in items[:SAFE_RESEARCH_LIST_LIMIT]:
+            if not isinstance(item, dict):
+                continue
+            action_id = _bounded_safe_text(item.get("action_id", ""), 64, single_line=True)
+            action_type = _bounded_safe_text(item.get("action_type", ""), 48, single_line=True)
+            needs = _bounded_safe_text(item.get("needs", "review"), 16, single_line=True)
+            target = _bounded_safe_text(item.get("target", ""), SAFE_BROWSE_URL_LIMIT, single_line=True)
+            awaiting = _bounded_safe_text(item.get("awaiting", ""), SAFE_ERROR_LIMIT, single_line=True)
+            command = "resume" if needs == "resume" else "approve"
+            lines.append(f"- [{action_id[:8]}] {action_type} {target}".rstrip())
+            if awaiting:
+                lines.append(f"  waiting on: {awaiting}")
+            lines.append(f"  do: /org {command} {action_id}")
+        return "\n".join(lines).strip()
+    except Exception as error:
+        return f"tasks command failed: {_safe_error(error)}"
 
 
 def _first_arg(raw_args: str) -> str:

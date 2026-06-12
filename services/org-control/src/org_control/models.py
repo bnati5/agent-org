@@ -429,6 +429,24 @@ class WorkItemsResponse(BaseModel):
     items: list[WorkItem] = Field(default_factory=list)
 
 
+class PendingTask(BaseModel):
+    """One item in the owner's queue of things waiting on a human."""
+
+    action_id: str
+    action_type: str
+    department: str
+    status: str
+    target: str = ""
+    # What the owner needs to do: "approve" a proposed action, or "resume" a paused one.
+    needs: str = "review"
+    awaiting: str = ""
+    updated_at: datetime
+
+
+class PendingTasksResponse(BaseModel):
+    items: list[PendingTask] = Field(default_factory=list)
+
+
 MaintenanceStatus = Literal["passed", "failed", "degraded", "unknown"]
 MaintenanceCheckStatus = Literal["passed", "failed", "warning", "skipped", "unknown"]
 

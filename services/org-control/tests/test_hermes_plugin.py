@@ -1160,6 +1160,48 @@ def test_paused_signup_execute_formats_a_resume_prompt():
     assert "/org resume 13131313-0000-0000-0000-000000000013" in rendered
 
 
+def test_org_tasks_lists_the_human_queue_with_clearing_commands(monkeypatch):
+    plugin = load_plugin()
+    queue = {
+        "items": [
+            {
+                "action_id": "13131313-0000-0000-0000-000000000013",
+                "action_type": "account_create",
+                "department": "accounts",
+                "status": "awaiting_human",
+                "target": "https://site.example/signup",
+                "needs": "resume",
+                "awaiting": "complete the CAPTCHA and email verification",
+                "updated_at": "2026-06-12T10:00:00Z",
+            },
+            {
+                "action_id": "14141414-0000-0000-0000-000000000014",
+                "action_type": "browser_workflow",
+                "department": "browser",
+                "status": "proposed",
+                "target": "https://example.test/form",
+                "needs": "approve",
+                "awaiting": "",
+                "updated_at": "2026-06-12T09:00:00Z",
+            },
+        ]
+    }
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(queue))
+
+    result = plugin._handle_org_command("tasks")
+
+    assert "your task queue (2)" in result
+    assert "/org resume 13131313-0000-0000-0000-000000000013" in result
+    assert "/org approve 14141414-0000-0000-0000-000000000014" in result
+    assert "waiting on: complete the CAPTCHA" in result
+
+
+def test_org_tasks_reports_empty_queue(monkeypatch):
+    plugin = load_plugin()
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse({"items": []}))
+    assert "empty" in plugin._handle_org_command("tasks")
+
+
 def test_org_resume_requires_human_token(monkeypatch):
     plugin = load_plugin()
     monkeypatch.delenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", raising=False)

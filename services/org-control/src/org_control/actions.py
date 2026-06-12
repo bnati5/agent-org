@@ -745,11 +745,23 @@ class ActionLedger:
             index += 1
 
         if batch:
-            self.browser.run_session_steps(session_id, batch)
+            run_result = self.browser.run_session_steps(session_id, batch)
+            # The agent tries the flow with a real browser, which silently passes the common
+            # invisible CAPTCHAs (reCAPTCHA v3, Turnstile) with no solving and no evasion. Only
+            # when the worker reports an actual interactive challenge does it queue the owner.
+            if pause is None and isinstance(run_result, dict) and (
+                run_result.get("blocked") or run_result.get("challenge")
+            ):
+                completed = int(run_result.get("completed_steps", len(batch)) or 0)
+                reason = redact_text(
+                    str(run_result.get("challenge") or "a CAPTCHA or bot check appeared; solve it in the live session")
+                )[:240]
+                pause = {"kind": "captcha", "reason": reason}
+                resume_index = start_index + max(0, min(completed, len(batch)))
 
         if pause is not None:
             shot: dict = {}
-            if pause["kind"] == "human":
+            if pause["kind"] in {"human", "captcha"}:
                 try:
                     shot = self.browser.session_screenshot(session_id)
                 except BrowserExecutionError:

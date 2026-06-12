@@ -208,6 +208,17 @@ type ResearchProgress = {
   events: { stage: string; elapsed_seconds: number; detail: Record<string, string | number> }[];
 };
 
+type PendingTask = {
+  action_id: string;
+  action_type: string;
+  department: string;
+  status: string;
+  target: string;
+  needs: string;
+  awaiting: string;
+  updated_at: string;
+};
+
 type DailyAssistResult = {
   request_id: string;
   action_id: string;
@@ -2449,6 +2460,43 @@ function DailyAssistantPanel({
   );
 }
 
+function TaskQueuePanel({ tasks }: { tasks: PendingTask[] }) {
+  return (
+    <MotionPanel className="simple-opportunity-panel" delay={0.08}>
+      <div className="simple-panel-head">
+        <div>
+          <span className="eyebrow">Waiting on you</span>
+          <h2>Your task queue</h2>
+        </div>
+        <ListChecks size={19} />
+      </div>
+      {tasks.length === 0 ? (
+        <div className="empty-state compact">
+          Nothing is waiting on you. The agent does what it safely can on its own and only queues a
+          task here when it genuinely needs you, like solving a CAPTCHA in a signup it is doing as you.
+        </div>
+      ) : (
+        <div className="outcome-list">
+          {tasks.map((task) => (
+            <div className="outcome-row" key={task.action_id}>
+              <span className={`status-pill ${task.needs === "resume" ? "running" : "proposed"}`}>
+                {task.needs === "resume" ? "solve and resume" : "approve"}
+              </span>
+              <strong>{summarizeText(`${task.action_type} ${task.target}`, 80)}</strong>
+              <p>
+                {task.awaiting ? `${summarizeText(task.awaiting, 90)} | ` : ""}
+                {task.needs === "resume"
+                  ? `solve it live, then /org resume ${task.action_id.slice(0, 8)}`
+                  : "approve it below or from Telegram"}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </MotionPanel>
+  );
+}
+
 function formatProgressDetail(detail: Record<string, string | number>): string {
   const parts = Object.entries(detail).map(([key, value]) => `${key} ${value}`);
   return parts.join(", ");
@@ -3008,6 +3056,7 @@ function App() {
   const [selectedWorkId, setSelectedWorkId] = useState("");
   const [selectedOutcomeId, setSelectedOutcomeId] = useState("");
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
+  const [pendingTasks, setPendingTasks] = useState<PendingTask[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
@@ -3150,6 +3199,7 @@ function App() {
         }
         return data.actions.find((action) => action.action_id === current.action_id) || null;
       });
+      void refreshTasks();
     } catch (error) {
       handleApiError(error);
     }
@@ -3166,8 +3216,17 @@ function App() {
     }
   }
 
+  async function refreshTasks() {
+    try {
+      const data = await apiFetch<{ items: PendingTask[] }>("/tasks/pending");
+      setPendingTasks(data.items);
+    } catch (error) {
+      handleApiError(error);
+    }
+  }
+
   async function refreshAll() {
-    await Promise.all([refreshSystem(), refreshActions(), refreshMaintenance(false)]);
+    await Promise.all([refreshSystem(), refreshActions(), refreshMaintenance(false), refreshTasks()]);
   }
 
   async function submitOrgRequest(message: string, routeDaily = true) {
@@ -3548,6 +3607,7 @@ function App() {
             onAssist={(task, content, urls, tone) => void runDailyAssist(task, content, urls, tone)}
             onAsk={(message) => void submitOrgRequest(message, false)}
           />
+          <TaskQueuePanel tasks={pendingTasks} />
           <NowPanel
             workItems={workItems}
             actions={actions}

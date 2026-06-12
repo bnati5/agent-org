@@ -56,6 +56,8 @@ from org_control.models import (
     ModelEvalResponse,
     OpportunityScanRequest,
     OpportunityScanResponse,
+    PendingTask,
+    PendingTasksResponse,
     ResearchProgressResponse,
     ResearchRunRequest,
     ResearchRunResponse,
@@ -617,6 +619,42 @@ def create_router(
                 for record in records
             ]
         )
+
+    @router.get("/v1/tasks/pending", response_model=PendingTasksResponse, dependencies=[Depends(require_gateway_token)])
+    def pending_tasks(limit: int | None = None) -> PendingTasksResponse:
+        """The owner's queue: every action waiting on a human, newest first.
+
+        A proposed action needs the owner to approve it; an awaiting_human action (a signup
+        paused at a CAPTCHA or verification) needs the owner to solve that step and resume. This
+        is the single inbox the owner works through, and the fallback for anything the agent
+        cannot do autonomously.
+        """
+
+        bounded = settings.work_items_max if limit is None else max(1, min(limit, settings.work_items_max))
+        items: list[PendingTask] = []
+        for record in actions.recent(limit=settings.work_items_max):
+            if record.status == "proposed":
+                needs, awaiting = "approve", record.decision.reason
+            elif record.status == "awaiting_human":
+                needs = "resume"
+                awaiting = str((record.result or {}).get("awaiting", "")) if isinstance(record.result, dict) else ""
+            else:
+                continue
+            items.append(
+                PendingTask(
+                    action_id=record.action_id,
+                    action_type=record.action_type,
+                    department=record.department,
+                    status=record.status,
+                    target=summarize_message(record.target, limit=200),
+                    needs=needs,
+                    awaiting=summarize_message(awaiting, limit=200),
+                    updated_at=record.updated_at,
+                )
+            )
+            if len(items) >= bounded:
+                break
+        return PendingTasksResponse(items=items)
 
     def _research_autoroute_response(request: OrgRequest, request_id: str) -> OrgResponse | None:
         """Force research-shaped free-form requests through the grounded department.
