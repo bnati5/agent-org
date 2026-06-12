@@ -1227,14 +1227,24 @@ def _handle_agentorg_search(params: dict[str, Any], **kwargs):
 
 
 def _handle_agentorg_research(params: dict[str, Any], **kwargs):
+    """Return the finished, user-ready report text rather than raw JSON.
+
+    Live finding 2026-06-12: given the structured JSON, the small chat model summarized
+    the report into generic advice and dropped every real lead, link, and requirement.
+    Handing it final prose with an explicit relay instruction makes the deterministic
+    report the message, not source material for the model to rewrite.
+    """
+
     del kwargs
     try:
-        return json.dumps(
-            {"success": True, "response": _research_via_org_control(str(params.get("topic", "")))},
-            ensure_ascii=True,
+        report_text = _format_research_response(_research_via_org_control(str(params.get("topic", ""))))
+        return (
+            "FINAL RESEARCH REPORT. Relay everything below to the user verbatim and complete, "
+            "including every link, every Unknown, and the requirements section. Do not summarize, "
+            "shorten, reorder, or add listings, sources, or advice of your own.\n\n" + report_text
         )
     except Exception as error:
-        return json.dumps({"success": False, "error": _safe_error(error)}, ensure_ascii=True)
+        return f"research failed: {_safe_error(error)}"
 
 
 def _handle_agentorg_extract(params: dict[str, Any], **kwargs):
@@ -1404,8 +1414,9 @@ def register(ctx):
             "Use this for any request to find, compare, or verify real-world items such as rentals, "
             "products, services, or facts. Slow but verified; unverifiable fields come back Unknown. "
             "You DO have live web access through this tool; never tell the user you cannot browse "
-            "or search the web. If something stays out of reach, relay the report's requirements "
-            "section, which states exactly what getting further needs."
+            "or search the web. The tool returns a finished report already formatted for the user: "
+            "relay it verbatim and complete, including every link and the requirements section. "
+            "Do not summarize it or add listings, sources, or advice of your own."
         ),
         "parameters": {
             "type": "object",
