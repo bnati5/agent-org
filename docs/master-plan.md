@@ -102,6 +102,19 @@ table. Every capability is an action type behind the ledger, never a free-form c
    cloned code in `org-control`. Roadmap-flagged high risk; do not rush.
 9. Slice 2F: Money-execution rails. Content drafting and e-commerce research run auto;
    paper-trading is allowed; real money movement stays `step_up`.
+10. Phase 3: The autonomous organization. Evolve from a handful of departments into a large,
+    multi-department org that acts on the owner's behalf with maximum standing autonomy, fenced
+    by a deterministic security architecture rather than a more-trusted model. It adds standing
+    pre-approvals with budgets and allowlists, auto-promotion of proven workflows, an async job
+    spine and durable store, a department registry with typed contracts and verifier passes,
+    namespaced taint-carrying memory, per-worker egress allowlists with an injection canary
+    harness, a credential and session vault, a standing-goal scheduler, an optional tool-denied
+    OpenClaw channel gateway, and eval-gated self-improvement. The capability-first reconciliation:
+    the only guardrails kept are the deterministic choke points that defeat an injected attacker
+    (a malicious page or message is the hacker), and all other friction is removed. The full
+    design, autonomy charter, and ordered slices (build 3B first) live in
+    `docs/phase3-autonomous-org.md`. This is direction-setting from the owner; build it after the
+    open 2-series slices unless the owner reprioritizes.
 
 ## How to add a department (the repeatable pattern)
 
