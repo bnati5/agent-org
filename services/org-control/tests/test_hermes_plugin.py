@@ -1480,7 +1480,14 @@ def test_org_research_command_requires_topic(monkeypatch):
     assert "usage: /org research" in output
 
 
-def test_agentorg_research_tool_returns_safe_json(monkeypatch):
+def test_agentorg_research_tool_returns_user_ready_report_text(monkeypatch):
+    """The tool hands the chat model final prose, not JSON to rewrite.
+
+    Live finding 2026-06-12: given structured JSON, the small chat model summarized the
+    report into generic advice and dropped every real lead, link, and requirement. The
+    tool result is now the formatted report itself behind a verbatim-relay instruction.
+    """
+
     plugin = load_plugin()
 
     def fake_urlopen(request, timeout):
@@ -1489,14 +1496,32 @@ def test_agentorg_research_tool_returns_safe_json(monkeypatch):
     monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
     monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
 
-    result = json.loads(plugin._handle_agentorg_research({"topic": "verified rentals"}))
+    output = plugin._handle_agentorg_research({"topic": "verified rentals"})
 
-    assert result["success"] is True
-    response = result["response"]
-    assert response["objective"] == "verified rentals near transit"
-    assert response["verified"][0]["primary_url"] == "https://realsite.example/listing/1"
-    assert response["verified"][0]["fields"][0]["value"] == "$2,500/month"
-    assert response["rounds_run"] == 2
+    assert output.startswith("FINAL RESEARCH REPORT")
+    assert "verbatim" in output
+    # The same deterministic formatting the /org research command produces.
+    assert "Real Listing" in output
+    assert "https://realsite.example/listing/1" in output
+    assert "rent: $2,500/month" in output
+    assert "gym: Unknown" in output
+    assert "to get further, this needs:" in output
+    assert "supervised browser session" in output
+
+
+def test_agentorg_research_tool_failure_is_plain_text(monkeypatch):
+    plugin = load_plugin()
+
+    def fake_urlopen(request, timeout):
+        raise plugin.urllib.error.URLError("connection refused")
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    output = plugin._handle_agentorg_research({"topic": "verified rentals"})
+
+    assert output.startswith("research failed:")
+    assert "unreachable" in output
 
 
 def test_telegram_tool_gate_allows_agentorg_research():
