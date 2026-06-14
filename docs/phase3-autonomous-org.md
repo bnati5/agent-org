@@ -323,16 +323,28 @@ decision.
     pause-and-retry, human-token gate, redaction), `test_hermes_plugin.py` resume tests (3).
     Full suite 391 green.
 
+- Browser worker persistent sessions: DONE. The four `/v1/browser/session/*` endpoints run on a
+  real Playwright persistent context (start, run steps, screenshot, close), keyed by a bounded
+  session id with an idle timeout (`session_idle_timeout_seconds`), a concurrent-session cap
+  (`max_sessions`), and a larger-but-bounded request budget (`session_max_requests`). Every
+  request still flows through the RequestGuard (GET/HEAD only, one write per action) and the
+  egress proxy; websockets and downloads stay blocked. `run_session_steps` reports an interactive
+  challenge (`blocked`/`challenge`) via a conservative detector that matches a visible reCAPTCHA
+  or hCaptcha popup, a Cloudflare interstitial, or an explicit verification prompt, and
+  deliberately does NOT match invisible scoring (reCAPTCHA v3, an auto-passing Turnstile), so a
+  real browser that simply passes is never falsely paused. The worker only detects and reports; it
+  never solves or evades. `services/browser-worker` (config, models, reader, main); tests in
+  `test_api.py` (session endpoints + 404 mapping) and `test_sessions.py` (16: lifecycle, challenge
+  detection, step-failure-with-challenge pauses, idle eviction, session cap, unsafe-URL guard).
+  Worker suite green (84).
+
 - Remaining work to make live-solve usable end to end:
-  1. Browser worker persistent sessions: implement the four `/v1/browser/session/*` endpoints on
-     a real Playwright persistent context (start, run steps, screenshot, close), keyed by a
-     bounded session id with an idle timeout, all egress still public-only through the existing
-     `services/egress-proxy`. The session is the long-lived state, so it rides Slice 3B's job
-     spine (a paused session is a durable job), not a blocking request.
-  2. Live view in the Control Room: render the `awaiting_human` action with the live page (a
+  1. Live view in the Control Room: render the `awaiting_human` action with the live page (a
      screenshot-and-click relay, or a scoped interactive view) so the owner solves the CAPTCHA
      in place, then a Resume control that calls `/api/actions/{id}/resume` (add this path to the
      human-token injection in `nginx.conf` and `vite.config.ts`, like approve).
+  2. Durability: a paused session is a long-lived job, so it rides Slice 3B's job spine; until 3B
+     lands, a paused session lives only in the worker's memory and is bounded by the idle timeout.
   3. Credential vault: move env-referenced credentials into an org-control-owned vault so a
      promoted, unattended login resolves them without an operator-set environment variable; the
      profile used for login is never the profile used for untrusted fetching.

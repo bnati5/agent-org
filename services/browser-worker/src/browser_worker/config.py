@@ -63,6 +63,14 @@ class Settings:
     max_screenshot_bytes: int = 300_000
     post_action_wait_ms: int = 1_500
     egress_proxy_server: str | None = None
+    # Persistent supervised sessions (Slice 3F): a signup the agent does as the owner can
+    # pause at a CAPTCHA while the owner solves it live. The context stays open up to the idle
+    # timeout, the number of concurrent sessions is capped, and a session gets a larger but
+    # still-bounded request budget than a one-shot read.
+    session_idle_timeout_seconds: float = 180.0
+    session_steps_timeout_seconds: float = 30.0
+    session_max_requests: int = 400
+    max_sessions: int = 4
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -88,4 +96,8 @@ class Settings:
             max_screenshot_bytes=_positive_int("BROWSER_MAX_SCREENSHOT_BYTES", 300_000),
             post_action_wait_ms=_positive_int("BROWSER_POST_ACTION_WAIT_MS", 1_500),
             egress_proxy_server=_optional_http_proxy("BROWSER_EGRESS_PROXY_SERVER"),
+            session_idle_timeout_seconds=_positive_float("BROWSER_SESSION_IDLE_TIMEOUT_SECONDS", 180.0),
+            session_steps_timeout_seconds=_positive_float("BROWSER_SESSION_STEPS_TIMEOUT_SECONDS", 30.0),
+            session_max_requests=_positive_int("BROWSER_SESSION_MAX_REQUESTS", 400),
+            max_sessions=_positive_int("BROWSER_MAX_SESSIONS", 4),
         )
