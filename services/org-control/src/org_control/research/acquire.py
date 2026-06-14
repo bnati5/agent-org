@@ -22,6 +22,7 @@ from org_control.config import Settings
 from org_control.research.grounding import normalize_url
 from org_control.research.models import AcquisitionObstacle, FetchedDoc, ObstacleKind
 from org_control.research.planner import SubQuery
+from org_control.research.trace import ResearchTrace
 from org_control.search import SearchExecutionError, SearchExecutor
 
 _ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
@@ -195,6 +196,9 @@ class WebAcquisition:
     search: SearchExecutor
     browser: BrowserExecutor
     now: datetime | None = None
+    # Optional run telemetry. Individual searches and page fetches are the slow network
+    # steps of a run (a fetch can take 45s), so each gets a live progress event.
+    trace: ResearchTrace | None = None
 
     def __post_init__(self) -> None:
         # Detail links discovered on fetched index pages, drained by the next search round.
@@ -206,10 +210,15 @@ class WebAcquisition:
     def _now_iso(self) -> str:
         return (self.now or datetime.now(UTC)).isoformat()
 
+    def _emit(self, stage: str, **detail) -> None:
+        if self.trace is not None:
+            self.trace.emit(stage, **detail)
+
     def _note_obstacle(self, url: str, kind: ObstacleKind) -> None:
         host = normalize_url(url).split("/", 1)[0].split("?", 1)[0]
         if not host:
             return
+        self._emit("fetch_obstacle", host=host, kind=kind)
         key = (host, kind)
         if key in self._obstacle_keys or len(self._obstacles) >= 12:
             return
@@ -244,7 +253,9 @@ class WebAcquisition:
                 seen.add(key)
                 urls.append(url)
         per_query = self.settings.search_max_results
-        for subquery in subqueries[: self.settings.research_max_subqueries]:
+        bounded = subqueries[: self.settings.research_max_subqueries]
+        for index, subquery in enumerate(bounded, start=1):
+            self._emit("search_query", query=index, of=len(bounded), purpose=subquery.purpose)
             try:
                 data = self.search.search_web(subquery.query, limit=per_query)
             except SearchExecutionError:
@@ -265,7 +276,15 @@ class WebAcquisition:
 
         fetched_at = self._now_iso()
         docs: list[FetchedDoc] = []
-        for url in urls[: self.settings.research_max_fetches]:
+        bounded = urls[: self.settings.research_max_fetches]
+        for index, url in enumerate(bounded, start=1):
+            # Emitted before the fetch so live progress names the page being waited on.
+            self._emit(
+                "fetch_page",
+                page=index,
+                of=len(bounded),
+                host=normalize_url(url).split("/", 1)[0].split("?", 1)[0],
+            )
             try:
                 data = self.browser.extract_public_url(url)
             except BrowserExecutionError:
@@ -302,10 +321,12 @@ def build_web_acquisition(
     search: SearchExecutor | None = None,
     browser: BrowserExecutor | None = None,
     now: datetime | None = None,
+    trace: ResearchTrace | None = None,
 ) -> WebAcquisition:
     return WebAcquisition(
         settings=settings,
         search=search if search is not None else SearchExecutor(settings),
         browser=browser if browser is not None else BrowserExecutor(settings),
         now=now,
+        trace=trace,
     )

@@ -27,6 +27,7 @@ from org_control.models import (
 )
 from org_control.policies import evaluate_action_execution, evaluate_action_proposal
 from org_control.research import build_web_acquisition, report_payload, run_research
+from org_control.research.trace import ProgressStore, ResearchTrace
 from org_control.search import SearchExecutionError, SearchExecutor
 
 
@@ -461,13 +462,20 @@ class ActionLedger:
             if request.dry_run:
                 output = {"dry_run": True, "topic": action.target, "executor": "grounded_research"}
             else:
+                topic_full = action.payload.get("topic_full")
+                research_request = (
+                    topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                )
+                # Live run telemetry: every stage event lands in a progress file keyed by
+                # the action id, so /v1/research/progress can answer mid-run.
+                trace = ResearchTrace(
+                    run_id=action.action_id,
+                    topic=research_request,
+                    sink=ProgressStore(self.settings).write,
+                )
                 try:
                     acquisition = build_web_acquisition(
-                        self.settings, search=self.search, browser=self.browser
-                    )
-                    topic_full = action.payload.get("topic_full")
-                    research_request = (
-                        topic_full if isinstance(topic_full, str) and topic_full.strip() else action.target
+                        self.settings, search=self.search, browser=self.browser, trace=trace
                     )
                     report = run_research(
                         research_request,
@@ -476,10 +484,12 @@ class ActionLedger:
                         obstacles_fn=acquisition.obstacles,
                         llm=self.llm or LLMClient(self.settings),
                         settings=self.settings,
+                        trace=trace,
                     )
                     output = report_payload(report)
                 except Exception as error:  # executor boundary: never let a run crash the API
                     safe_reason = redact_text(str(error))[:240]
+                    trace.fail(safe_reason)
                     failed_action = action.model_copy(
                         update={
                             "status": "failed",
@@ -608,6 +618,59 @@ class ActionLedger:
                         actor=request.actor,
                     )
                     return ActionExecuteResponse(action=failed_action, output={"error": str(error)})
+        elif action.action_type == "account_create":
+            steps = action.payload.get("steps", [])
+            steps = steps if isinstance(steps, list) else []
+            if request.dry_run:
+                human = [s for s in steps if isinstance(s, dict) and s.get("action") == "human"]
+                output = {
+                    "dry_run": True,
+                    "site": action.target,
+                    "executor": "browser-worker",
+                    "step_count": len(steps),
+                    "human_steps": len(human),
+                }
+            else:
+                try:
+                    output, new_status = self._run_account_create(action, steps)
+                except BrowserExecutionError as error:
+                    safe_reason = redact_text(str(error))[:240]
+                    failed_action = action.model_copy(
+                        update={
+                            "status": "failed",
+                            "updated_at": datetime.now(UTC),
+                            "result": {"error": safe_reason},
+                        }
+                    )
+                    failed_action = self._write(failed_action)
+                    self._audit(
+                        action=failed_action,
+                        event_type="action_failed",
+                        allowed=False,
+                        reason=safe_reason,
+                        actor=request.actor,
+                    )
+                    return ActionExecuteResponse(action=failed_action, output={"error": safe_reason})
+                # account_create owns its terminal status: a CAPTCHA or verification step
+                # leaves the action awaiting_human (paused, session kept open) instead of
+                # executed; the owner resumes it after solving that one step live.
+                updated = action.model_copy(
+                    update={
+                        "status": new_status,
+                        "decision": decision,
+                        "updated_at": datetime.now(UTC),
+                        "result": output,
+                    }
+                )
+                updated = self._write(updated)
+                self._audit(
+                    action=updated,
+                    event_type="action_awaiting_human" if new_status == "awaiting_human" else "action_executed",
+                    allowed=True,
+                    reason=decision.reason,
+                    actor=request.actor,
+                )
+                return ActionExecuteResponse(action=updated, output=output)
         else:
             output = {"error": "action executor is not implemented"}
         if request.dry_run:
@@ -627,6 +690,170 @@ class ActionLedger:
         action = self._write(action)
         self._audit(action=action, event_type="action_executed", allowed=True, reason=decision.reason, actor=request.actor)
         return ActionExecuteResponse(action=action, output=output)
+
+    def _run_account_create(
+        self, action: ActionRecord, steps: list, *, start_index: int = 0, session_id: str | None = None
+    ) -> tuple[dict, str]:
+        """Drive a human-approved signup as a persistent, pausable browser session.
+
+        The agent fills every field it safely can, resolving any credential by its
+        environment-variable name (the ``env_var`` reference, never an inlined secret). When it
+        reaches a step it must not automate (a CAPTCHA or an email or SMS verification marked as
+        a ``human`` step, or a credential whose env var is not provisioned), it pauses: the
+        browser session is kept open, a screenshot is captured so the owner can see exactly what
+        to solve, and the action returns ``awaiting_human``. The owner solves that one step live
+        and resumes, continuing in the SAME browser context. The agent never solves a CAPTCHA or
+        evades a bot check. The resolved secret lives only in the worker call; it is never
+        written to the action payload, the result, the audit log, or a prompt.
+
+        Returns ``(result, status)`` where status is ``executed`` or ``awaiting_human``.
+        """
+
+        if session_id is None:
+            session = self.browser.start_session(action.target)
+            session_id = str(session.get("session_id", "")) if isinstance(session, dict) else ""
+
+        batch: list[dict] = []
+        pause: dict | None = None
+        resume_index = len(steps)
+        index = start_index
+        while index < len(steps):
+            step = steps[index]
+            if not isinstance(step, dict):
+                index += 1
+                continue
+            if step.get("action") == "human":
+                reason = redact_text(str(step.get("reason") or step.get("note") or "a manual step"))[:240]
+                # Resume continues AFTER the step the owner solves live.
+                pause = {"kind": "human", "reason": reason}
+                resume_index = index + 1
+                break
+            resolved = {key: step[key] for key in ("action", "selector", "value", "note") if key in step}
+            env_var = step.get("env_var")
+            if env_var:
+                secret_value = os.environ.get(str(env_var))
+                if not secret_value:
+                    # Resume retries THIS step once the owner provisions the credential.
+                    pause = {"kind": "credential", "reason": f"provision the {env_var} credential, then resume"}
+                    resume_index = index
+                    break
+                resolved["action"] = "type"
+                resolved["text"] = secret_value
+            elif "text" in step:
+                resolved["text"] = step["text"]
+            batch.append(resolved)
+            index += 1
+
+        if batch:
+            run_result = self.browser.run_session_steps(session_id, batch)
+            # The agent tries the flow with a real browser, which silently passes the common
+            # invisible CAPTCHAs (reCAPTCHA v3, Turnstile) with no solving and no evasion. Only
+            # when the worker reports an actual interactive challenge does it queue the owner.
+            if pause is None and isinstance(run_result, dict) and (
+                run_result.get("blocked") or run_result.get("challenge")
+            ):
+                completed = int(run_result.get("completed_steps", len(batch)) or 0)
+                reason = redact_text(
+                    str(run_result.get("challenge") or "a CAPTCHA or bot check appeared; solve it in the live session")
+                )[:240]
+                pause = {"kind": "captcha", "reason": reason}
+                resume_index = start_index + max(0, min(completed, len(batch)))
+
+        if pause is not None:
+            shot: dict = {}
+            if pause["kind"] in {"human", "captcha"}:
+                try:
+                    shot = self.browser.session_screenshot(session_id)
+                except BrowserExecutionError:
+                    shot = {}
+            # Store only a bounded screenshot marker in the ledger, never the raw image bytes;
+            # the live view fetches a fresh screenshot from the still-open session.
+            screenshot_mime = str(shot.get("screenshot_mime", "")) if isinstance(shot, dict) else ""
+            result = {
+                "site": action.target,
+                "session_id": session_id,
+                "status": "awaiting_human",
+                "resume_index": resume_index,
+                "pause_kind": pause["kind"],
+                "awaiting": pause["reason"],
+                "screenshot_available": bool(screenshot_mime),
+                "screenshot_mime": screenshot_mime[:64],
+                "note": (
+                    "I filled what I safely could and paused with the browser open. Solve the one "
+                    "step above (CAPTCHA or verification) in the live session, then resume; I continue "
+                    "in the same context. I do not solve CAPTCHAs or evade bot checks."
+                ),
+            }
+            return result, "awaiting_human"
+
+        # No pause left: finish and release the session.
+        try:
+            self.browser.close_session(session_id)
+        except BrowserExecutionError:
+            pass
+        return (
+            {
+                "site": action.target,
+                "session_id": session_id,
+                "status": "completed",
+                "filled_steps": len(steps),
+                "note": "All configured fields were submitted; review the new account before relying on it.",
+            },
+            "executed",
+        )
+
+    def resume(self, action_id: str, request: ActionDecisionRequest) -> ActionExecuteResponse | None:
+        """Continue a paused signup after the owner solved a CAPTCHA or verification live.
+
+        Only an ``awaiting_human`` account_create can resume, and only with the human-approval
+        token (enforced at the route). It re-enters the same browser session at the stored
+        cursor and either finishes or pauses again at the next human step.
+        """
+
+        action = self.get(action_id)
+        if action is None:
+            return None
+        if action.action_type != "account_create" or action.status != "awaiting_human":
+            decision = PolicyDecision(
+                allowed=False,
+                reason=f"cannot resume action with status {action.status}",
+                required_approval_level="human",
+            )
+            error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})
+            self._audit(action=error_action, event_type="policy_block", allowed=False, reason=decision.reason, actor=request.actor)
+            return ActionExecuteResponse(action=error_action, output=None)
+
+        steps = action.payload.get("steps", [])
+        steps = steps if isinstance(steps, list) else []
+        prior = action.result if isinstance(action.result, dict) else {}
+        session_id = str(prior.get("session_id", "")) or None
+        start_index = int(prior.get("resume_index", 0) or 0)
+        try:
+            output, new_status = self._run_account_create(
+                action, steps, start_index=start_index, session_id=session_id
+            )
+        except BrowserExecutionError as error:
+            safe_reason = redact_text(str(error))[:240]
+            failed_action = action.model_copy(
+                update={"status": "failed", "updated_at": datetime.now(UTC), "result": {"error": safe_reason}}
+            )
+            failed_action = self._write(failed_action)
+            self._audit(action=failed_action, event_type="action_failed", allowed=False, reason=safe_reason, actor=request.actor)
+            return ActionExecuteResponse(action=failed_action, output={"error": safe_reason})
+
+        decision = PolicyDecision(allowed=True, reason=request.reason or "resumed after live human step")
+        updated = action.model_copy(
+            update={"status": new_status, "decision": decision, "updated_at": datetime.now(UTC), "result": output}
+        )
+        updated = self._write(updated)
+        self._audit(
+            action=updated,
+            event_type="action_awaiting_human" if new_status == "awaiting_human" else "action_executed",
+            allowed=True,
+            reason=decision.reason,
+            actor=request.actor,
+        )
+        return ActionExecuteResponse(action=updated, output=output)
 
     def _read_daily_content(self, content_path: str) -> str | None:
         path = self._daily_content_path(content_path)

@@ -690,6 +690,76 @@ def test_org_workflow_subcommand_proposes_without_execution(monkeypatch):
     assert "/org execute 12121212-0000-0000-0000-000000000012" in result
 
 
+_SAMPLE_ACCOUNT_CREATE_ACTION = {
+    **_SAMPLE_PROPOSED_ACTION,
+    "action_id": "13131313-0000-0000-0000-000000000013",
+    "request_id": "req-account-create",
+    "action_type": "account_create",
+    "target": "https://site.example/signup",
+    "description": "Create an account on the owner's behalf (human-approved signup).",
+    "risk": "medium",
+    "decision": {
+        "allowed": True,
+        "reason": "account_create is identity-binding and requires explicit human approval before execution",
+        "required_approval_level": "human",
+    },
+    "payload": {
+        "steps": [
+            {"action": "type", "selector": "#email", "text": "me@example.com"},
+            {"action": "type", "selector": "#password", "env_var": "[redacted]", "note": "password"},
+            {"action": "human", "reason": "complete the captcha and verify email"},
+        ]
+    },
+}
+
+
+def test_org_signup_subcommand_proposes_account_create_and_passes_env_ref(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(_SAMPLE_ACCOUNT_CREATE_ACTION)
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command(
+        'signup https://site.example/signup '
+        '[{"action":"type","selector":"#email","text":"me@example.com"},'
+        '{"action":"type","selector":"#password","env_var":"SIGNUP_PASSWORD"},'
+        '{"action":"human","reason":"complete the captcha"}]'
+    )
+
+    assert captured["url"] == "http://127.0.0.1:8000/v1/actions/propose"
+    assert captured["payload"]["action_type"] == "account_create"
+    assert captured["payload"]["target"] == "https://site.example/signup"
+    # The credential travels as an env-var NAME, never an inlined secret.
+    steps = captured["payload"]["payload"]["steps"]
+    assert steps[1]["env_var"] == "SIGNUP_PASSWORD"
+    assert "text" not in steps[1]
+    assert steps[2]["action"] == "human"
+    assert "proposed [13131313]" in result
+    assert "do not solve CAPTCHAs" in result
+    assert "/org approve 13131313-0000-0000-0000-000000000013" in result
+
+
+def test_org_signup_subcommand_rejects_inlined_secret_as_env_ref(monkeypatch):
+    plugin = load_plugin()
+
+    def fake_urlopen(request, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("a malformed signup must never reach org-control")
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command(
+        'signup https://site.example/signup '
+        '[{"action":"type","selector":"#password","env_var":"hunter2-actual-secret"}]'
+    )
+    assert "signup failed" in result
+    assert "environment variable name" in result
+
+
 def test_agentorg_workflow_tool_returns_bounded_proposal(monkeypatch):
     plugin = load_plugin()
 
@@ -1037,6 +1107,111 @@ def test_org_approve_subcommand_ignores_pasted_helper_text(monkeypatch):
 
     assert any("approve" in u for u in captured_urls)
     assert "Agent Org Local Test Page" in result
+
+
+_SAMPLE_PAUSED_SIGNUP = {
+    "action": {
+        **_SAMPLE_PROPOSED_ACTION,
+        "action_id": "13131313-0000-0000-0000-000000000013",
+        "action_type": "account_create",
+        "status": "awaiting_human",
+        "target": "https://site.example/signup",
+    },
+    "output": {
+        "status": "awaiting_human",
+        "pause_kind": "human",
+        "awaiting": "complete the CAPTCHA and email verification",
+        "note": "I filled what I safely could and paused with the browser open.",
+        "resume_index": 2,
+        "screenshot_available": True,
+    },
+}
+
+_SAMPLE_RESUMED_SIGNUP = {
+    "action": {**_SAMPLE_PAUSED_SIGNUP["action"], "status": "executed"},
+    "output": {"status": "completed", "filled_steps": 3},
+}
+
+
+def test_org_resume_subcommand_sends_human_token_and_renders_paused_then_done(monkeypatch):
+    plugin = load_plugin()
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["headers"] = dict(request.header_items())
+        return FakeResponse(_SAMPLE_RESUMED_SIGNUP)
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-secret")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+
+    result = plugin._handle_org_command("resume 13131313-0000-0000-0000-000000000013")
+
+    assert captured["url"].endswith("/v1/actions/13131313-0000-0000-0000-000000000013/resume")
+    assert captured["headers"]["X-agent-org-human-token"] == "human-secret"
+    assert "executed [13131313]" in result
+
+
+def test_paused_signup_execute_formats_a_resume_prompt():
+    plugin = load_plugin()
+    rendered = plugin._format_execute_response(_SAMPLE_PAUSED_SIGNUP)
+    assert "paused [13131313]" in rendered
+    assert "awaiting: complete the CAPTCHA" in rendered
+    assert "/org resume 13131313-0000-0000-0000-000000000013" in rendered
+
+
+def test_org_tasks_lists_the_human_queue_with_clearing_commands(monkeypatch):
+    plugin = load_plugin()
+    queue = {
+        "items": [
+            {
+                "action_id": "13131313-0000-0000-0000-000000000013",
+                "action_type": "account_create",
+                "department": "accounts",
+                "status": "awaiting_human",
+                "target": "https://site.example/signup",
+                "needs": "resume",
+                "awaiting": "complete the CAPTCHA and email verification",
+                "updated_at": "2026-06-12T10:00:00Z",
+            },
+            {
+                "action_id": "14141414-0000-0000-0000-000000000014",
+                "action_type": "browser_workflow",
+                "department": "browser",
+                "status": "proposed",
+                "target": "https://example.test/form",
+                "needs": "approve",
+                "awaiting": "",
+                "updated_at": "2026-06-12T09:00:00Z",
+            },
+        ]
+    }
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse(queue))
+
+    result = plugin._handle_org_command("tasks")
+
+    assert "your task queue (2)" in result
+    assert "/org resume 13131313-0000-0000-0000-000000000013" in result
+    assert "/org approve 14141414-0000-0000-0000-000000000014" in result
+    assert "waiting on: complete the CAPTCHA" in result
+
+
+def test_org_tasks_reports_empty_queue(monkeypatch):
+    plugin = load_plugin()
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", lambda req, timeout: FakeResponse({"items": []}))
+    assert "empty" in plugin._handle_org_command("tasks")
+
+
+def test_org_resume_requires_human_token(monkeypatch):
+    plugin = load_plugin()
+    monkeypatch.delenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", raising=False)
+
+    def fake_urlopen(request, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("resume must not call org-control without the human token")
+
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+    result = plugin._handle_org_command("resume 13131313-0000-0000-0000-000000000013")
+    assert "not configured" in result
 
 
 def test_org_approve_subcommand_accepts_short_action_id(monkeypatch):

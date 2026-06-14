@@ -23,6 +23,7 @@ AuditEventType = Literal[
     "action_executed",
     "action_failed",
     "action_dry_run",
+    "action_awaiting_human",
     "memory_recalled",
     "memory_written",
     "memory_rejected",
@@ -345,6 +346,24 @@ class ResearchRunResponse(BaseModel):
     questions_for_user: list[str] = Field(default_factory=list)
     requirements: list[str] = Field(default_factory=list)
     rounds_run: int = 0
+    # Bounded run telemetry (stage timings, model call counts) from ResearchTrace.
+    telemetry: dict = Field(default_factory=dict)
+
+
+class ResearchProgressResponse(BaseModel):
+    """Live or last-known progress of a research run, read from the progress store."""
+
+    found: bool = False
+    run_id: str = ""
+    topic: str = ""
+    status: str = ""
+    stage: str = ""
+    detail: dict = Field(default_factory=dict)
+    started_at: str = ""
+    updated_at: str = ""
+    elapsed_seconds: float = 0.0
+    counters: dict = Field(default_factory=dict)
+    events: list[dict] = Field(default_factory=list)
 
 
 class OpportunityScanRequest(BaseModel):
@@ -408,6 +427,24 @@ class WorkItem(BaseModel):
 
 class WorkItemsResponse(BaseModel):
     items: list[WorkItem] = Field(default_factory=list)
+
+
+class PendingTask(BaseModel):
+    """One item in the owner's queue of things waiting on a human."""
+
+    action_id: str
+    action_type: str
+    department: str
+    status: str
+    target: str = ""
+    # What the owner needs to do: "approve" a proposed action, or "resume" a paused one.
+    needs: str = "review"
+    awaiting: str = ""
+    updated_at: datetime
+
+
+class PendingTasksResponse(BaseModel):
+    items: list[PendingTask] = Field(default_factory=list)
 
 
 MaintenanceStatus = Literal["passed", "failed", "degraded", "unknown"]
@@ -540,7 +577,9 @@ class ModelEvalResponse(BaseModel):
     truncated: bool = False
 
 
-ActionStatus = Literal["proposed", "approved", "rejected", "executed", "blocked", "failed"]
+ActionStatus = Literal[
+    "proposed", "approved", "rejected", "executed", "blocked", "failed", "awaiting_human"
+]
 ActionRisk = Literal["low", "medium", "high"]
 
 

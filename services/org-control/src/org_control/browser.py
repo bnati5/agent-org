@@ -64,6 +64,30 @@ class BrowserExecutor:
             **decoded,
         ).model_dump(exclude={"request_id", "action_id"})
 
+    # --- Persistent supervised sessions (Phase 3 Slice 3F) ---------------------------
+    # A signup or login the agent does as the owner can hit a step the agent must not
+    # automate (a CAPTCHA, an email or SMS verification). A persistent session lets the
+    # agent fill what it safely can, pause with the browser context kept open, surface the
+    # page to the owner to solve that one step live, then resume in the SAME context. The
+    # worker implements the four endpoints below (see docs/phase3-autonomous-org.md); this
+    # client is the public-only, loopback boundary to them.
+
+    def start_session(self, url: str) -> dict:
+        payload = json.dumps({"url": url}).encode("utf-8")
+        return self._call_worker("/v1/browser/session/start", payload)
+
+    def run_session_steps(self, session_id: str, steps: list[dict]) -> dict:
+        payload = json.dumps({"session_id": session_id, "steps": steps}).encode("utf-8")
+        return self._call_worker("/v1/browser/session/steps", payload)
+
+    def session_screenshot(self, session_id: str) -> dict:
+        payload = json.dumps({"session_id": session_id}).encode("utf-8")
+        return self._call_worker("/v1/browser/session/screenshot", payload)
+
+    def close_session(self, session_id: str) -> dict:
+        payload = json.dumps({"session_id": session_id}).encode("utf-8")
+        return self._call_worker("/v1/browser/session/close", payload)
+
     def _call_worker(self, path: str, payload: bytes) -> dict:
         request = urllib.request.Request(
             f"{self.settings.browser_worker_url.rstrip('/')}{path}",

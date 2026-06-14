@@ -1,5 +1,34 @@
 # Research Notes
 
+## Phase 3 architecture research (2026-06-12)
+
+A multi-agent research pass (six agents, web plus repo, with an adversarial critique) informed
+`docs/phase3-autonomous-org.md`. Key verified findings driving the design:
+
+- Deterministic policy outside the model is the only defense class prompt injection cannot
+  bypass; on an 8 GB local model with no injection-robustness training, model robustness adds
+  about nothing to the security budget, so architecture must carry all of it. Citations:
+  CaMeL (arXiv:2503.18813), the lethal-trifecta framing (simonwillison.net/2025/Jun/16), Cedar
+  and OPA agent access control, Microsoft Agent Governance Toolkit.
+- The supervisor tree of depth 2 is the only topology with strong measured wins (Anthropic
+  multi-agent research, OWL Workforce GAIA). Most multi-agent failures are design failures, not
+  model failures (MAST, arXiv:2503.13657). Market allocation and peer swarms are rejected for a
+  single-resident-model local stack.
+- OpenClaw's 2026 record (tens of thousands of exposed gateways, one-click RCE CVE-2026-25253,
+  an 11.9%-malicious skill registry) traces to public binding plus untrusted third-party code
+  with host access plus injection-prone loops. Therefore OpenClaw is used only as an optional,
+  loopback-only, tool-denied channel skin with org-control resolving all approvals, never as an
+  agent runtime, and ClawHub is never used.
+- Standing autonomy is delivered the payment-network way: wide deterministic envelopes with
+  budgets and allowlists, infrastructure enforcement, instant revocation, plus mechanical
+  promotion of proven workflows gated on injection-seeded canaries. The LLM is never the
+  authorizer; probabilistic guardrails carry zero authorization weight.
+- Critique-confirmed corrections folded into the design: taint defaults to set for all
+  web-fetched content (allowlist governs egress, never trust); a plan_commit ledger object makes
+  the pre-ingestion exemption enforceable; the egress proxy already exists (Phase 1D) and is
+  extended rather than rebuilt; the durable store (Slice 3B) lands before standing-approval
+  budget accounting; a credential and session vault slice is required before unattended goals.
+
 ## Pre-code review results
 
 Research, security, and architecture reviews were run before implementation.

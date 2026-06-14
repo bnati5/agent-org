@@ -57,6 +57,7 @@ def _client(tmp_path, monkeypatch, **settings_overrides) -> TestClient:
         audit_dir=tmp_path / "audit",
         action_dir=tmp_path / "actions",
         memory_dir=tmp_path / "memory",
+        research_progress_dir=tmp_path / "research",
         **settings_overrides,
     )
     return TestClient(create_app(settings))
@@ -138,6 +139,7 @@ def test_autoroute_falls_back_to_supervisor_when_research_fails(tmp_path, monkey
         audit_dir=tmp_path / "audit",
         action_dir=tmp_path / "actions",
         memory_dir=tmp_path / "memory",
+        research_progress_dir=tmp_path / "research",
     )
     client = TestClient(create_app(settings))
     response = client.post(

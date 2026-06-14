@@ -27,6 +27,7 @@ from org_control.research.models import AcquisitionObstacle, EvidenceRecord, Evi
 from org_control.research.planner import SubQuery, build_plan
 from org_control.research.report import ResearchReport, VerifiedRecord
 from org_control.research.spec import ResearchSpec, compile_spec
+from org_control.research.trace import ResearchTrace
 from org_control.research.verify import chain_of_verification, verify_records
 
 SearchFn = Callable[[list[SubQuery]], list[str]]
@@ -137,10 +138,22 @@ def run_research(
     llm: LLMClient | None = None,
     settings: Settings | None = None,
     now: datetime | None = None,
+    trace: ResearchTrace | None = None,
 ) -> ResearchReport:
     settings = settings or Settings()
+    # Telemetry is always on; without an injected trace it stays in-memory only (no sink).
+    # Wrapping the llm counts and times every model call, the run's dominant cost.
+    trace = trace or ResearchTrace(run_id="local", topic=request)
+    llm = trace.wrap_llm(llm)
     spec = compile_spec(request, llm=llm, settings=settings)
+    trace.emit(
+        "spec_compiled",
+        objective=spec.objective,
+        entity=spec.entity,
+        required_fields=len(spec.required_fields()),
+    )
     plan = build_plan(spec, settings=settings)
+    trace.emit("plan_built", subqueries=len(plan.subqueries))
     guard = GroundingGuard(freshness_max_age_days=spec.freshness_max_age_days)
 
     blocklist = [token.lower() for token in spec.source_blocklist if token.strip()]
@@ -157,12 +170,19 @@ def run_research(
 
     for _ in range(settings.research_max_rounds):
         rounds_run += 1
+        trace.emit("round_started", round=rounds_run, subqueries=len(subqueries))
         candidate_urls = list(dict.fromkeys(search_fn(subqueries)))
         new_urls = [
             url
             for url in candidate_urls
             if normalize_url(url) not in docs_by_url and not _blocked(url)
         ]
+        trace.emit(
+            "search_completed",
+            round=rounds_run,
+            candidate_urls=len(candidate_urls),
+            new_urls=len(new_urls),
+        )
         fetched = fetch_fn(new_urls) if new_urls else []
         added = False
         for doc in fetched:
@@ -170,16 +190,36 @@ def run_research(
             if key and key not in docs_by_url and not _blocked(doc.url):
                 docs_by_url[key] = doc
                 added = True
+        trace.add("pages_fetched", len(fetched))
+        trace.emit(
+            "fetch_completed", round=rounds_run, fetched=len(fetched), total_pages=len(docs_by_url)
+        )
 
         evidence = EvidenceSet(docs=list(docs_by_url.values()))
         # Extract each page once and cache it; rounds re-guard cached records rather than
         # re-calling the model on pages already seen (model calls are the scarce resource).
-        for key, doc in docs_by_url.items():
-            if key not in records_by_url:
-                records_by_url[key] = propose_records(doc, spec, llm=llm, settings=settings)
+        pending = [(key, doc) for key, doc in docs_by_url.items() if key not in records_by_url]
+        for index, (key, doc) in enumerate(pending, start=1):
+            # Emitted before the model call so live progress shows the page being worked on.
+            trace.emit(
+                "extract_page",
+                round=rounds_run,
+                page=index,
+                of=len(pending),
+                host=key.split("/", 1)[0].split("?", 1)[0],
+            )
+            records_by_url[key] = propose_records(doc, spec, llm=llm, settings=settings)
+            trace.add("pages_extracted", 1)
         proposed = [record for records in records_by_url.values() for record in records]
+        trace.emit("extract_completed", round=rounds_run, candidate_records=len(proposed))
         guarded = apply_grounding_guard(
             proposed, evidence, required_fields=spec.required_fields(), guard=guard, now=now
+        )
+        trace.emit(
+            "guard_completed",
+            round=rounds_run,
+            kept=len(guarded.kept),
+            dropped=len(proposed) - len(guarded.kept),
         )
         # Chain-of-verification: semantic check of each quoted claim against its own quote,
         # then re-guard so any downgraded claims are re-scored deterministically.
@@ -193,6 +233,12 @@ def run_research(
         verified = verify_records(guarded.kept, settings=settings)
 
         good = [item for item in verified if item.verdict == "verified"]
+        trace.emit(
+            "verify_completed",
+            round=rounds_run,
+            verified=len(good),
+            candidates=len(verified),
+        )
         if len(good) >= spec.max_results:
             break
         if not added and rounds_run > 1:
@@ -218,8 +264,16 @@ def run_research(
     could_not = [item for item in verified if item.verdict != "verified"]
     provenance = [doc.url for doc in docs_by_url.values()]
     obstacles = obstacles_fn() if obstacles_fn is not None else []
+    trace.finish(
+        "completed",
+        rounds=rounds_run,
+        verified=len(good),
+        could_not_verify=len(could_not),
+        pages=len(provenance),
+    )
 
     return ResearchReport(
+        telemetry=trace.summary(),
         objective=spec.objective,
         entity=spec.entity,
         verified=good,

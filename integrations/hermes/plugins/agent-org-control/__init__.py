@@ -512,6 +512,110 @@ def _handle_org_workflow(args: str) -> str:
         return f"workflow failed: {_safe_error(error)}"
 
 
+SAFE_ACCOUNT_STEP_LIMIT = 16
+_ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+
+def _safe_account_steps(raw_steps: Any) -> list[dict[str, str]]:
+    """Sanitize signup steps before proposing.
+
+    Mirrors the org-control account_create contract: ordinary form actions, a ``type`` step
+    may reference a credential by env-var NAME (``env_var``, never an inlined secret), and a
+    ``human`` step marks a point the agent must not automate. The plugin never carries a raw
+    secret; passing a real value as env_var is rejected here and again by policy.
+    """
+
+    if not isinstance(raw_steps, list):
+        raise ValueError("signup steps must be a JSON array")
+    if not raw_steps or len(raw_steps) > SAFE_ACCOUNT_STEP_LIMIT:
+        raise ValueError(f"signup steps must contain 1 to {SAFE_ACCOUNT_STEP_LIMIT} steps")
+    steps: list[dict[str, str]] = []
+    for index, raw_step in enumerate(raw_steps, start=1):
+        if not isinstance(raw_step, dict):
+            raise ValueError(f"signup step {index} must be an object")
+        action = _bounded_safe_text(raw_step.get("action", ""), 24, single_line=True)
+        if action == "human":
+            reason = _bounded_safe_text(raw_step.get("reason", raw_step.get("note", "")), 240, single_line=True)
+            if not reason:
+                raise ValueError(f"signup step {index} human handoff needs a reason")
+            steps.append({"action": "human", "reason": reason})
+            continue
+        if action not in {"click", "type", "select", "submit"}:
+            raise ValueError(f"signup step {index} has unsupported action")
+        selector = _bounded_safe_text(raw_step.get("selector", ""), 512, single_line=True)
+        if not selector:
+            raise ValueError(f"signup step {index} requires selector")
+        step: dict[str, str] = {"action": action, "selector": selector}
+        env_var = _bounded_safe_text(raw_step.get("env_var", ""), 64, single_line=True)
+        if env_var:
+            if not _ENV_NAME_PATTERN.match(env_var):
+                raise ValueError(f"signup step {index} env_var must be an environment variable name")
+            step["env_var"] = env_var
+        else:
+            text = _bounded_safe_text(raw_step.get("text", ""), 2000)
+            if text:
+                step["text"] = text
+        value = _bounded_safe_text(raw_step.get("value", ""), 512, single_line=True)
+        if value:
+            step["value"] = value
+        note = _bounded_safe_text(raw_step.get("note", ""), 240, single_line=True)
+        if note:
+            step["note"] = note
+        steps.append(step)
+    return steps
+
+
+def _signup_via_org_control(url: str, steps: list[dict[str, str]]) -> dict[str, Any]:
+    clean_url = url.strip()
+    if not clean_url:
+        raise ValueError("usage: /org signup <url> <json_steps>")
+    data = _http_call(
+        "POST",
+        f"{_org_control_url()}/v1/actions/propose",
+        payload={
+            "proposer": "org_control",
+            "department": "accounts",
+            "action_type": "account_create",
+            "target": clean_url,
+            "description": "Create an account on the owner's behalf (human-approved signup).",
+            "risk": "medium",
+            "payload": {"steps": steps},
+            "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
+        },
+    )
+    return _safe_workflow_action(data)
+
+
+def _format_signup_proposal(data: dict[str, Any]) -> str:
+    decision = data.get("decision") if isinstance(data.get("decision"), dict) else {}
+    if data.get("status") == "blocked" or not decision.get("allowed", False):
+        return f"signup blocked: {decision.get('reason', 'unknown')}"
+    action_id = str(data.get("action_id", ""))
+    lines = [
+        f"proposed [{action_id[:8]}] account_create {data.get('target', '')}",
+        "this creates an account as you and needs your approval (identity-binding step_up)",
+        "I fill what I safely can and hand off CAPTCHA, verification, and payment to you; "
+        "I do not solve CAPTCHAs or evade bot checks",
+        f"use /org approve {action_id}",
+        f"then /org execute {action_id}",
+    ]
+    return "\n".join(lines).strip()
+
+
+def _handle_org_signup(args: str) -> str:
+    try:
+        parts = args.strip().split(None, 1)
+        if len(parts) != 2:
+            return "usage: /org signup <url> <json_steps>"
+        url, raw_steps = parts
+        steps = _safe_account_steps(json.loads(raw_steps))
+        return _format_signup_proposal(_signup_via_org_control(url, steps))
+    except json.JSONDecodeError:
+        return "signup failed: steps must be valid JSON"
+    except Exception as error:
+        return f"signup failed: {_safe_error(error)}"
+
+
 def _safe_search_response(data: dict[str, Any]) -> dict[str, Any]:
     safe_results = []
     raw_results = data.get("results") if isinstance(data.get("results"), list) else []
@@ -721,6 +825,93 @@ def _handle_org_research(args: str) -> str:
         return _format_research_response(_research_via_org_control(args))
     except Exception as error:
         return f"research failed: {_safe_error(error)}"
+
+
+def _safe_progress_event(raw: dict[str, Any]) -> dict[str, Any]:
+    detail = raw.get("detail") if isinstance(raw.get("detail"), dict) else {}
+    return {
+        "stage": _bounded_safe_text(raw.get("stage", ""), 64, single_line=True),
+        "elapsed_seconds": float(raw.get("elapsed_seconds", 0.0) or 0.0),
+        "detail": {
+            _bounded_safe_text(key, 48, single_line=True): _bounded_safe_text(str(value), 120, single_line=True)
+            for key, value in list(detail.items())[:8]
+        },
+    }
+
+
+def _safe_progress_response(data: dict[str, Any]) -> dict[str, Any]:
+    events = data.get("events") if isinstance(data.get("events"), list) else []
+    counters = data.get("counters") if isinstance(data.get("counters"), dict) else {}
+    return {
+        "found": bool(data.get("found", False)),
+        "run_id": _bounded_safe_text(data.get("run_id", ""), 64, single_line=True),
+        "topic": _bounded_safe_text(data.get("topic", ""), 200, single_line=True),
+        "status": _bounded_safe_text(data.get("status", ""), 32, single_line=True),
+        "stage": _bounded_safe_text(data.get("stage", ""), 64, single_line=True),
+        "detail": _safe_progress_event({"detail": data.get("detail")})["detail"],
+        "elapsed_seconds": float(data.get("elapsed_seconds", 0.0) or 0.0),
+        "counters": {
+            _bounded_safe_text(key, 48, single_line=True): value
+            for key, value in list(counters.items())[:12]
+            if isinstance(value, (int, float))
+        },
+        "events": [_safe_progress_event(event) for event in events[-5:] if isinstance(event, dict)],
+    }
+
+
+def _progress_via_org_control() -> dict[str, Any]:
+    data = _http_call("GET", f"{_org_control_url()}/v1/research/progress")
+    return _safe_progress_response(data)
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    if total < 60:
+        return f"{total}s"
+    return f"{total // 60}m {total % 60}s"
+
+
+def _format_progress_response(data: dict[str, Any]) -> str:
+    if not data.get("found"):
+        return "no research run has been recorded yet"
+
+    def _detail_text(detail: dict[str, Any]) -> str:
+        return ", ".join(f"{key}={value}" for key, value in detail.items())
+
+    lines = [f"research progress: {data.get('topic', '')}"]
+    stage_detail = _detail_text(data.get("detail", {}))
+    stage_line = f"status: {data.get('status', '')}, stage: {data.get('stage', '')}"
+    if stage_detail:
+        stage_line += f" ({stage_detail})"
+    lines.append(stage_line)
+    lines.append(f"elapsed: {_format_elapsed(data.get('elapsed_seconds', 0.0))}")
+    counters = data.get("counters", {})
+    if counters:
+        parts = []
+        for key in ("pages_fetched", "pages_extracted", "model_calls"):
+            if key in counters:
+                parts.append(f"{key.replace('_', ' ')}: {int(counters[key])}")
+        if "model_seconds" in counters:
+            parts.append(f"model time: {_format_elapsed(counters['model_seconds'])}")
+        if parts:
+            lines.append(", ".join(parts))
+    events = data.get("events", [])
+    if events:
+        lines.append("recent steps:")
+        for event in events:
+            detail = _detail_text(event.get("detail", {}))
+            suffix = f" ({detail})" if detail else ""
+            lines.append(
+                f"- {_format_elapsed(event.get('elapsed_seconds', 0.0))} {event.get('stage', '')}{suffix}"
+            )
+    return "\n".join(lines).strip()
+
+
+def _handle_org_progress() -> str:
+    try:
+        return _format_progress_response(_progress_via_org_control())
+    except Exception as error:
+        return f"progress command failed: {_safe_error(error)}"
 
 
 def _extract_public_urls(text: str) -> list[str]:
@@ -961,10 +1152,14 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_extract(stripped[len("extract"):].strip())
         if stripped.lower() == "workflow" or stripped.lower().startswith("workflow "):
             return _handle_org_workflow(stripped[len("workflow"):].strip())
+        if stripped.lower() == "signup" or stripped.lower().startswith("signup "):
+            return _handle_org_signup(stripped[len("signup"):].strip())
         if stripped.lower() == "search" or stripped.lower().startswith("search "):
             return _handle_org_search(stripped[len("search"):].strip())
         if stripped.lower() == "research" or stripped.lower().startswith("research "):
             return _handle_org_research(stripped[len("research"):].strip())
+        if stripped.lower() == "progress":
+            return _handle_org_progress()
         if stripped.lower() == "assist" or stripped.lower().startswith("assist "):
             return _handle_org_assist(stripped[len("assist"):].strip())
         if stripped.lower() == "maintenance" or stripped.lower().startswith("maintenance "):
@@ -975,10 +1170,14 @@ def _handle_org_command(raw_args: str) -> str:
             return _handle_org_memories()
         if stripped.lower() == "actions":
             return _handle_actions_command("")
+        if stripped.lower() == "tasks" or stripped.lower() == "queue":
+            return _handle_tasks_command("")
         if stripped.lower().startswith("approve "):
             return _handle_approve_command(stripped[len("approve "):].strip())
         if stripped.lower().startswith("execute "):
             return _handle_execute_command(stripped[len("execute "):].strip())
+        if stripped.lower().startswith("resume "):
+            return _handle_resume_command(stripped[len("resume "):].strip())
         if stripped.lower().startswith("deny "):
             return _handle_deny_command(stripped[len("deny "):].strip())
         return _format_response(_post_org_request(raw_args))
@@ -999,6 +1198,34 @@ def _handle_actions_command(raw_args: str) -> str:
         return "\n".join(lines)
     except Exception as error:
         return f"actions command failed: {_safe_error(error)}"
+
+
+def _handle_tasks_command(raw_args: str) -> str:
+    """The owner's queue: everything waiting on a human, with the command to clear each."""
+
+    del raw_args
+    try:
+        data = _http_call("GET", f"{_org_control_url()}/v1/tasks/pending")
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not items:
+            return "your task queue is empty; nothing is waiting on you"
+        lines = [f"your task queue ({len(items)}):"]
+        for item in items[:SAFE_RESEARCH_LIST_LIMIT]:
+            if not isinstance(item, dict):
+                continue
+            action_id = _bounded_safe_text(item.get("action_id", ""), 64, single_line=True)
+            action_type = _bounded_safe_text(item.get("action_type", ""), 48, single_line=True)
+            needs = _bounded_safe_text(item.get("needs", "review"), 16, single_line=True)
+            target = _bounded_safe_text(item.get("target", ""), SAFE_BROWSE_URL_LIMIT, single_line=True)
+            awaiting = _bounded_safe_text(item.get("awaiting", ""), SAFE_ERROR_LIMIT, single_line=True)
+            command = "resume" if needs == "resume" else "approve"
+            lines.append(f"- [{action_id[:8]}] {action_type} {target}".rstrip())
+            if awaiting:
+                lines.append(f"  waiting on: {awaiting}")
+            lines.append(f"  do: /org {command} {action_id}")
+        return "\n".join(lines).strip()
+    except Exception as error:
+        return f"tasks command failed: {_safe_error(error)}"
 
 
 def _first_arg(raw_args: str) -> str:
@@ -1112,12 +1339,29 @@ def _safe_execute_output(output: dict[str, Any] | None) -> dict[str, Any] | None
     }
 
 
+def _format_paused_signup(action_id: str, action_type: str, raw_output: dict[str, Any]) -> str:
+    awaiting = _bounded_safe_text(raw_output.get("awaiting", ""), SAFE_ERROR_LIMIT, single_line=True)
+    note = _bounded_safe_text(raw_output.get("note", ""), SAFE_WORKFLOW_TEXT_LIMIT)
+    lines = [
+        f"paused [{action_id[:8]}] {action_type}",
+        "status: awaiting_human",
+        f"awaiting: {awaiting}" if awaiting else "awaiting: a step you must complete",
+    ]
+    if note:
+        lines.append(note)
+    lines.append(f"solve that one step in the live session, then /org resume {action_id}")
+    return "\n".join(lines).strip()
+
+
 def _format_execute_response(data: dict[str, Any]) -> str:
     action = data.get("action") if isinstance(data.get("action"), dict) else {}
-    output = _safe_execute_output(data.get("output") if isinstance(data.get("output"), dict) else None)
     action_id = str(action.get("action_id", ""))
     action_type = str(action.get("action_type", ""))
     status = str(action.get("status", ""))
+    raw_output = data.get("output") if isinstance(data.get("output"), dict) else {}
+    if status == "awaiting_human":
+        return _format_paused_signup(action_id, action_type, raw_output)
+    output = _safe_execute_output(raw_output or None)
     decision = action.get("decision") if isinstance(action.get("decision"), dict) else {}
     if output is None:
         reason = _bounded_safe_text(decision.get("reason", "execution did not return output"), SAFE_ERROR_LIMIT, single_line=True)
@@ -1164,6 +1408,29 @@ def _handle_execute_command(raw_args: str) -> str:
         return _format_execute_response(result)
     except Exception as error:
         return f"execute failed: {_safe_error(error)}"
+
+
+def _handle_resume_command(raw_args: str) -> str:
+    try:
+        action_id, resolve_error = _resolve_action_id(raw_args)
+        if not action_id:
+            if resolve_error == "ambiguous":
+                return "action ID prefix matched more than one action; use the full UUID from /org actions"
+            if resolve_error == "not_found":
+                return "action ID prefix was not found; run /org actions and copy the ID again"
+            return "usage: /org resume <action_id>"
+        human_token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
+        if not human_token:
+            return "Resume is not configured on this workstation. Run the local token setup script and restart Hermes."
+        result = _http_call(
+            "POST",
+            f"{_org_control_url()}/v1/actions/{action_id}/resume",
+            payload={"actor": "human", "reason": "resumed after solving the live step"},
+            extra_headers={HUMAN_TOKEN_HEADER: human_token},
+        )
+        return _format_execute_response(result)
+    except Exception as error:
+        return f"resume failed: {_safe_error(error)}"
 
 
 def _handle_deny_command(raw_args: str) -> str:
@@ -1416,7 +1683,9 @@ def register(ctx):
             "You DO have live web access through this tool; never tell the user you cannot browse "
             "or search the web. The tool returns a finished report already formatted for the user: "
             "relay it verbatim and complete, including every link and the requirements section. "
-            "Do not summarize it or add listings, sources, or advice of your own."
+            "Do not summarize it or add listings, sources, or advice of your own. While a run is "
+            "in flight the user can send /org progress to see the live stage, pages fetched, and "
+            "model-call counts; mention that when a run will take a while."
         ),
         "parameters": {
             "type": "object",

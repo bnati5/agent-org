@@ -48,6 +48,7 @@ from org_control.research.spec import (
     parse_budget,
     parse_max_results,
 )
+from org_control.research.trace import ProgressStore, ResearchTrace
 from org_control.research.verify import chain_of_verification, rank_score, verdict_for, verify_records
 
 __all__ = [
@@ -93,4 +94,6 @@ __all__ = [
     "run_research",
     "WebAcquisition",
     "build_web_acquisition",
+    "ProgressStore",
+    "ResearchTrace",
 ]

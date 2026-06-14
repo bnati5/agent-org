@@ -206,10 +206,30 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
 - Done means: harness can score 2+ variants of the extractor prompt on the P3 suite and emit a
   draft proposal artifact; documented in `docs/research-notes.md`.
 
-### P8. account_create step_up executor (capability the owner approved, human-gated)
+### P8. account_create step_up executor. STATUS: DONE 2026-06-12
 
-- Why: owner approved gated signup; the policy tier exists (`policies.py` allows proposal at
-  `human` approval) but there is no executor, so approval leads nowhere.
+- Completed: `account_create` is a human-gated signup executor. The agent fills every field it
+  safely can through the sandboxed browser worker, resolves credentials by env-var NAME
+  (`env_var`, never an inlined secret; the env-name pattern blocks a real secret and the
+  reference deliberately avoids the audit redactor's secret-key list so it survives to
+  execution), and hands off to the owner at the first step it must not automate: a CAPTCHA, an
+  email or SMS verification, a payment or identity step, or a credential whose env var is not
+  provisioned. It NEVER solves a CAPTCHA or evades a bot check (`_looks_like_captcha_bypass`
+  rejects any CAPTCHA-solver reference at the policy layer, both proposal and execution). The
+  resolved secret lives only in the worker call; it never reaches the payload, result, audit,
+  or a prompt. Where: `policies.py::_valid_account_create_payload` plus the proposal and
+  execution branches; `actions.py::_run_account_create`; Telegram `/org signup <url> <json>`.
+  Tests: `test_account_create.py`, `test_hermes_plugin.py` signup tests. The executor is now a
+  pausable, persistent-session flow (Phase 3 Slice 3F): it pauses at a CAPTCHA or verification as
+  `awaiting_human` with the session kept open and a screenshot captured, and resumes via the
+  human-token-gated `POST /v1/actions/{id}/resume` (Telegram `/org resume`) in the same browser
+  context. Full suite 391 green. Remaining for usable live-solve lives in
+  `docs/phase3-autonomous-org.md` Slice 3F: the browser worker's persistent-session endpoints,
+  the Control Room live view, and the credential vault. The org never solves a CAPTCHA or evades
+  a bot check.
+
+- Original why: owner approved gated signup; the policy tier exists (`policies.py` allows
+  proposal at `human` approval) but there is no executor, so approval leads nowhere.
 - Where: `actions.py` executor branch for `account_create`; reuse the supervised
   `browser_workflow` machinery for the actual steps.
 - How: an approved `account_create` action holds target site + a workflow payload of bounded
@@ -307,6 +327,33 @@ feature-branch, no-push-to-main rules in `AGENTS.md`.
      the org HAS web access and must answer with requirements, never a bare refusal.
 - Done means: full org-control suite green (354), browser-worker suite green (68), Control
   Room build green. A live re-smoke after deploy is the remaining proof on the real stack.
+
+### P15. Research run telemetry: live progress + run trace. STATUS: DONE 2026-06-12
+
+- Why: the 2026-06-12 live run gave the owner 24 minutes of bare "still working" heartbeats
+  with no visibility into the run. A research run is the longest single operation in the org
+  (about 17 minutes measured live), and it was a black box while in flight and after the fact.
+- What landed:
+  1. `research/trace.py`: `ResearchTrace` collects bounded, redacted, timestamped stage events
+     (spec_compiled, plan_built, per-round search/fetch/extract/guard/verify, run_completed or
+     run_failed), counts and times every model call by wrapping the LLM client, attributes wall
+     time per stage, and pushes a snapshot to a sink after every event. `ProgressStore` writes
+     snapshots atomically to `runtime/research/progress-<action_id>.json`, pruned to the newest
+     20 files. Telemetry can never break the run it observes (sink and log failures swallowed).
+  2. Pipeline, acquisition, and executor wiring: `run_research(trace=...)` emits stage events;
+     `WebAcquisition` emits per-page fetch and per-query search events plus obstacle events;
+     the `research_run` executor binds the trace to the action id and marks failures.
+  3. Surfaces: `GET /v1/research/progress` (latest run or `?run_id=`), proxied in BOTH
+     `nginx.conf` and `vite.config.ts`; Telegram `/org progress` command with stage, elapsed,
+     counters, and recent steps; Control Room research panel polls progress every 5s while a
+     run is busy and shows the live stage line; stdout logging makes `docker logs org-control`
+     show progress live. Report payloads and the action ledger carry `telemetry` (stage
+     timings, counters) for post-hoc debugging.
+- Settings: `research_progress_dir` (env `RESEARCH_PROGRESS_DIR`, default `runtime/research`).
+- Tests: `test_research_telemetry.py` (15 tests: ordered events, bounded lists, secret
+  redaction, sink-failure isolation, model-call counting, store round-trip/prune/corruption,
+  pipeline stage sequence, acquisition fetch/obstacle events, route + token + failed-run
+  snapshot). Full suite 370 passing; Control Room build green.
 
 ### P12. Known accepted limitations (documented on purpose, revisit later)
 

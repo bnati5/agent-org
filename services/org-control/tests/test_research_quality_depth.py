@@ -224,7 +224,12 @@ def test_honest_n_of_m_coverage_never_pads():
 
 
 def _settings(tmp_path) -> Settings:
-    return Settings(audit_dir=tmp_path / "audit", action_dir=tmp_path / "actions", memory_dir=tmp_path / "memory")
+    return Settings(
+        audit_dir=tmp_path / "audit",
+        action_dir=tmp_path / "actions",
+        memory_dir=tmp_path / "memory",
+        research_progress_dir=tmp_path / "research",
+    )
 
 
 def test_research_run_dry_run_executes_nothing(tmp_path):

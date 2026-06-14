@@ -38,6 +38,9 @@ class ResearchReport(BaseModel):
     # longer budget), never a bare cannot. Built deterministically by the pipeline.
     requirements: list[str] = Field(default_factory=list)
     rounds_run: int = 0
+    # Bounded run telemetry from ResearchTrace.summary(): stage timings and counters,
+    # so the ledger answers "where did the minutes go" for every run.
+    telemetry: dict = Field(default_factory=dict)
 
 
 def _record_payload(
@@ -98,6 +101,7 @@ def report_payload(
         "questions_for_user": [sanitize(question) for question in report.questions_for_user[:5]],
         "requirements": [sanitize(item) for item in report.requirements[:6]],
         "rounds_run": report.rounds_run,
+        "telemetry": dict(report.telemetry),
     }
 
 
