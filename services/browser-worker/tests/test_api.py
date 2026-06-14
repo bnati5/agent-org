@@ -3,8 +3,17 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from browser_worker.main import create_app
-from browser_worker.models import BrowserActionResponse, BrowserExtractResponse, BrowserReadResponse, BrowserWorkflowResponse
-from browser_worker.reader import BrowserReadError, BrowserReadTimeout
+from browser_worker.models import (
+    BrowserActionResponse,
+    BrowserExtractResponse,
+    BrowserReadResponse,
+    BrowserSessionCloseResponse,
+    BrowserSessionResponse,
+    BrowserSessionScreenshotResponse,
+    BrowserSessionStepsResponse,
+    BrowserWorkflowResponse,
+)
+from browser_worker.reader import BrowserReadError, BrowserReadTimeout, BrowserSessionNotFound
 from browser_worker.security import UrlPolicyError
 
 
@@ -49,6 +58,39 @@ class StubReader:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+    async def start_session(self, url: str) -> BrowserSessionResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return BrowserSessionResponse(session_id="sess-1", final_url=url, title="Signup", status_code=200)
+
+    async def run_session_steps(self, session_id: str, steps: list) -> BrowserSessionStepsResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return BrowserSessionStepsResponse(
+            session_id=session_id,
+            final_url="https://public.example/step",
+            title="Signup",
+            steps=[],
+            completed_steps=len(steps),
+            challenge=None,
+            blocked=False,
+        )
+
+    async def session_screenshot(self, session_id: str) -> BrowserSessionScreenshotResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return BrowserSessionScreenshotResponse(
+            session_id=session_id,
+            final_url="https://public.example/step",
+            screenshot_base64="aGk=",
+            screenshot_mime="image/jpeg",
+        )
+
+    async def close_session(self, session_id: str) -> BrowserSessionCloseResponse:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return BrowserSessionCloseResponse(session_id=session_id, closed=True)
 
 
 def test_health_returns_ok() -> None:
@@ -219,3 +261,71 @@ def test_workflow_maps_policy_errors() -> None:
 
     assert response.status_code == 400
     assert response.json() == {"detail": "blocked"}
+
+
+_OK = BrowserReadResponse(title="ok", final_url="https://public.example", text="ok", status_code=200)
+
+
+def test_session_start_returns_session_id() -> None:
+    with TestClient(create_app(reader=StubReader(_OK))) as client:
+        response = client.post("/v1/browser/session/start", json={"url": "https://public.example/signup"})
+
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "sess-1"
+
+
+def test_session_steps_returns_progress_and_challenge_fields() -> None:
+    with TestClient(create_app(reader=StubReader(_OK))) as client:
+        response = client.post(
+            "/v1/browser/session/steps",
+            json={
+                "session_id": "sess-1",
+                "steps": [{"action": "type", "selector": "#email", "text": "me@example.com"}],
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["completed_steps"] == 1
+    assert body["blocked"] is False
+    assert body["challenge"] is None
+
+
+def test_session_steps_maps_unknown_session_to_404() -> None:
+    with TestClient(create_app(reader=StubReader(BrowserSessionNotFound("gone")))) as client:
+        response = client.post(
+            "/v1/browser/session/steps",
+            json={"session_id": "missing", "steps": [{"action": "click", "selector": "#go"}]},
+        )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "gone"}
+
+
+def test_session_steps_rejects_too_many_steps() -> None:
+    with TestClient(create_app(reader=StubReader(_OK))) as client:
+        response = client.post(
+            "/v1/browser/session/steps",
+            json={"session_id": "sess-1", "steps": [{"action": "click", "selector": "#go"} for _ in range(17)]},
+        )
+
+    assert response.status_code == 422
+
+
+def test_session_screenshot_returns_image_and_maps_unknown_session() -> None:
+    with TestClient(create_app(reader=StubReader(_OK))) as client:
+        ok = client.post("/v1/browser/session/screenshot", json={"session_id": "sess-1"})
+    assert ok.status_code == 200
+    assert ok.json()["screenshot_mime"] == "image/jpeg"
+
+    with TestClient(create_app(reader=StubReader(BrowserSessionNotFound("gone")))) as client:
+        missing = client.post("/v1/browser/session/screenshot", json={"session_id": "missing"})
+    assert missing.status_code == 404
+
+
+def test_session_close_returns_closed_flag() -> None:
+    with TestClient(create_app(reader=StubReader(_OK))) as client:
+        response = client.post("/v1/browser/session/close", json={"session_id": "sess-1"})
+
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "sess-1", "closed": True}

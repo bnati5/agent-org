@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from playwright.async_api import (
     Browser,
@@ -24,11 +27,39 @@ from browser_worker.models import (
     BrowserActionResponse,
     BrowserExtractResponse,
     BrowserReadResponse,
+    BrowserSessionCloseResponse,
+    BrowserSessionResponse,
+    BrowserSessionScreenshotResponse,
+    BrowserSessionStepsResponse,
     BrowserWorkflowResponse,
     BrowserWorkflowStep,
     BrowserWorkflowStepResult,
 )
 from browser_worker.security import UrlPolicy, UrlPolicyError
+
+# Markers of an INTERACTIVE challenge the agent must hand to the owner: a visible reCAPTCHA or
+# hCaptcha popup, a Cloudflare interstitial, or an explicit human-verification prompt. Invisible
+# scoring (reCAPTCHA v3, an auto-passing Turnstile widget) deliberately does NOT match, so a real
+# browser that simply passes is never falsely paused. The worker only detects and reports; it
+# never solves or evades.
+_CHALLENGE_SCRIPT = """
+() => {
+  const visible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const title = (document.title || '').trim().toLowerCase();
+  if (title === 'just a moment...' || document.querySelector('#cf-challenge-running, #challenge-running, #challenge-stage')) {
+    return 'cloudflare-interstitial';
+  }
+  if (visible(document.querySelector('iframe[src*="recaptcha"][src*="bframe"]'))) return 'recaptcha-challenge';
+  if (visible(document.querySelector('iframe[src*="hcaptcha.com"][src*="challenge"], iframe[src*="newassets.hcaptcha.com/captcha"]'))) {
+    return 'hcaptcha-challenge';
+  }
+  const body = ((document.body && document.body.innerText) || '').toLowerCase().slice(0, 4000);
+  for (const phrase of ['verify you are human', 'are you a robot', 'complete the captcha', 'press and hold', 'i am not a robot']) {
+    if (body.includes(phrase)) return 'verification-prompt';
+  }
+  return null;
+}
+"""
 
 _READ_METHODS = {"GET", "HEAD"}
 _WRITE_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
@@ -108,6 +139,18 @@ class BrowserReadTimeout(BrowserReadError):
     """Raised when a browser read exceeds the configured deadline."""
 
 
+class BrowserSessionNotFound(BrowserReadError):
+    """Raised when a persistent session id is unknown or has expired."""
+
+
+@dataclass
+class _Session:
+    context: BrowserContext
+    page: Page
+    guard: "RequestGuard"
+    deadline: float
+
+
 class RequestGuard:
     def __init__(self, policy: UrlPolicy, max_requests: int) -> None:
         self._policy = policy
@@ -158,10 +201,18 @@ def _truncate_text(value: str, limit: int) -> tuple[str, bool]:
 
 
 class BrowserReader:
-    def __init__(self, browser: Browser, settings: Settings, policy: UrlPolicy | None = None) -> None:
+    def __init__(
+        self,
+        browser: Browser,
+        settings: Settings,
+        policy: UrlPolicy | None = None,
+        clock: Any | None = None,
+    ) -> None:
         self._browser = browser
         self._settings = settings
         self._policy = policy or UrlPolicy(max_url_chars=settings.max_url_chars)
+        self._sessions: dict[str, _Session] = {}
+        self._clock = clock or time.monotonic
 
     async def read(self, url: str, include_screenshot: bool = False) -> BrowserReadResponse:
         context: BrowserContext | None = None
@@ -286,6 +337,196 @@ class BrowserReader:
                         context.close(),
                         timeout=self._settings.close_timeout_seconds,
                     )
+
+    # --- Persistent supervised sessions (Slice 3F) -----------------------------------
+
+    async def start_session(self, url: str) -> BrowserSessionResponse:
+        """Open a persistent, GET/HEAD-only browser session and navigate to ``url``.
+
+        The context stays open across later step, screenshot, and close calls so the agent can
+        pause at a CAPTCHA while the owner solves it live. Every request still flows through the
+        RequestGuard and the egress proxy; only the lifetime differs from a one-shot read.
+        """
+
+        context: BrowserContext | None = None
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                await self._policy.validate(url)
+                await self._evict_expired()
+                if len(self._sessions) >= self._settings.max_sessions:
+                    raise BrowserReadError("browser session limit reached")
+                context = await self._new_context()
+                guard = RequestGuard(self._policy, self._settings.session_max_requests)
+                await context.route("**/*", guard.handle)
+                await context.route_web_socket("**/*", block_websocket)
+                context.on("page", self._configure_page)
+                page = await context.new_page()
+                self._configure_page(page)
+                response = await page.goto(
+                    url, wait_until="domcontentloaded", timeout=self._settings.navigation_timeout_ms
+                )
+                if response is None:
+                    raise BrowserReadError("navigation did not return an HTTP response")
+                await self._policy.validate(page.url)
+                final_url = page.url
+                title = await page.title()
+                session_id = uuid4().hex
+                self._sessions[session_id] = _Session(
+                    context=context,
+                    page=page,
+                    guard=guard,
+                    deadline=self._clock() + self._settings.session_idle_timeout_seconds,
+                )
+                context = None  # owned by the registry now; do not close in the handler below
+                return BrowserSessionResponse(
+                    session_id=session_id,
+                    final_url=final_url[: self._settings.max_url_chars],
+                    title=title[: self._settings.max_title_chars],
+                    status_code=response.status,
+                )
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser session start timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser session start timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser session start failed") from exc
+        finally:
+            if context is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(context.close(), timeout=self._settings.close_timeout_seconds)
+
+    async def run_session_steps(
+        self, session_id: str, steps: list[BrowserWorkflowStep]
+    ) -> BrowserSessionStepsResponse:
+        """Run form steps in an open session, reporting any interactive challenge it hits."""
+
+        await self._evict_expired()
+        session = self._get_session(session_id)
+        try:
+            async with asyncio.timeout(self._settings.session_steps_timeout_seconds):
+                step_results: list[BrowserWorkflowStepResult] = []
+                completed = 0
+                challenge: str | None = None
+                for index, step in enumerate(steps, start=1):
+                    try:
+                        locator = session.page.locator(step.selector)
+                        session.guard.allow_writes_for_action()
+                        await self._perform_action(
+                            locator, action=step.action, text=step.text, value=step.value
+                        )
+                        with suppress(PlaywrightTimeoutError):
+                            await session.page.wait_for_load_state(
+                                "domcontentloaded", timeout=self._settings.post_action_wait_ms
+                            )
+                        await self._policy.validate(session.page.url)
+                        completed += 1
+                        step_results.append(
+                            BrowserWorkflowStepResult(
+                                index=index,
+                                action=step.action,
+                                selector=step.selector,
+                                final_url=session.page.url[: self._settings.max_url_chars],
+                                title=(await session.page.title())[: self._settings.max_title_chars],
+                            )
+                        )
+                    except (PlaywrightError, PlaywrightTimeoutError):
+                        # A step can fail because a challenge replaced the form; if so, pause
+                        # (do not error). Otherwise it is a real failure and propagates.
+                        challenge = await self._detect_challenge(session.page)
+                        if challenge is None:
+                            raise
+                        break
+                if challenge is None:
+                    challenge = await self._detect_challenge(session.page)
+                session.deadline = self._clock() + self._settings.session_idle_timeout_seconds
+                final_url = session.page.url
+                await self._policy.validate(final_url)
+                title = await session.page.title()
+                return BrowserSessionStepsResponse(
+                    session_id=session_id,
+                    final_url=final_url[: self._settings.max_url_chars],
+                    title=title[: self._settings.max_title_chars],
+                    steps=step_results,
+                    completed_steps=completed,
+                    challenge=challenge,
+                    blocked=bool(challenge),
+                )
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser session steps timed out") from exc
+        except UrlPolicyError:
+            raise
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser session steps timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser session steps failed") from exc
+
+    async def session_screenshot(self, session_id: str) -> BrowserSessionScreenshotResponse:
+        """Capture the current page of an open session so the owner can see what to solve."""
+
+        await self._evict_expired()
+        session = self._get_session(session_id)
+        try:
+            async with asyncio.timeout(self._settings.request_timeout_seconds):
+                screenshot = await session.page.screenshot(
+                    type="jpeg",
+                    quality=65,
+                    full_page=False,
+                    timeout=self._settings.screenshot_timeout_ms,
+                )
+                if len(screenshot) > self._settings.max_screenshot_bytes:
+                    screenshot = screenshot[: self._settings.max_screenshot_bytes]
+                session.deadline = self._clock() + self._settings.session_idle_timeout_seconds
+                return BrowserSessionScreenshotResponse(
+                    session_id=session_id,
+                    final_url=session.page.url[: self._settings.max_url_chars],
+                    screenshot_base64=base64.b64encode(screenshot).decode("ascii"),
+                    screenshot_mime="image/jpeg",
+                )
+        except TimeoutError as exc:
+            raise BrowserReadTimeout("browser session screenshot timed out") from exc
+        except PlaywrightTimeoutError as exc:
+            raise BrowserReadTimeout("browser session screenshot timed out") from exc
+        except PlaywrightError as exc:
+            raise BrowserReadError("browser session screenshot failed") from exc
+
+    async def close_session(self, session_id: str) -> BrowserSessionCloseResponse:
+        session = self._sessions.pop(session_id, None)
+        if session is None:
+            return BrowserSessionCloseResponse(session_id=session_id, closed=False)
+        with suppress(PlaywrightError, TimeoutError):
+            await asyncio.wait_for(session.context.close(), timeout=self._settings.close_timeout_seconds)
+        return BrowserSessionCloseResponse(session_id=session_id, closed=True)
+
+    async def close_all_sessions(self) -> None:
+        for session_id in list(self._sessions):
+            await self.close_session(session_id)
+
+    def _get_session(self, session_id: str) -> _Session:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise BrowserSessionNotFound("browser session not found or expired")
+        return session
+
+    async def _evict_expired(self) -> None:
+        now = self._clock()
+        for session_id in [sid for sid, session in self._sessions.items() if session.deadline <= now]:
+            session = self._sessions.pop(session_id, None)
+            if session is not None:
+                with suppress(PlaywrightError, TimeoutError):
+                    await asyncio.wait_for(
+                        session.context.close(), timeout=self._settings.close_timeout_seconds
+                    )
+
+    async def _detect_challenge(self, page: Page) -> str | None:
+        try:
+            result = await page.evaluate(_CHALLENGE_SCRIPT)
+        except (PlaywrightError, PlaywrightTimeoutError):
+            return None
+        if isinstance(result, str) and result.strip():
+            return result.strip()[:120]
+        return None
 
     async def _read_in_context(self, context: BrowserContext, url: str, include_screenshot: bool) -> BrowserReadResponse:
         guard = RequestGuard(self._policy, self._settings.max_requests)

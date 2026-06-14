@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 BrowserActionName = Literal["click", "type", "select", "submit"]
 MAX_WORKFLOW_STEPS = 8
+MAX_SESSION_STEPS = 16
 
 
 class BrowserReadRequest(BaseModel):
@@ -100,3 +101,52 @@ class BrowserWorkflowResponse(BaseModel):
     truncated: bool = False
     screenshot_base64: str | None = None
     screenshot_mime: str | None = None
+
+
+# --- Persistent supervised sessions (Slice 3F) -----------------------------------------
+
+
+class BrowserSessionStartRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=4_096)
+
+
+class BrowserSessionRef(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+
+
+class BrowserSessionStepsRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    steps: list[BrowserWorkflowStep] = Field(min_length=1, max_length=MAX_SESSION_STEPS)
+
+
+class BrowserSessionResponse(BaseModel):
+    session_id: str
+    final_url: str
+    title: str
+    status_code: int | None = None
+
+
+class BrowserSessionStepsResponse(BaseModel):
+    session_id: str
+    final_url: str
+    title: str
+    steps: list[BrowserWorkflowStepResult] = Field(default_factory=list)
+    completed_steps: int = 0
+    # When the worker detects an interactive challenge (a visible CAPTCHA or a bot-check
+    # interstitial), it reports it so org-control can pause and queue the owner. It never
+    # tries to solve or evade it.
+    challenge: str | None = None
+    blocked: bool = False
+    truncated: bool = False
+
+
+class BrowserSessionScreenshotResponse(BaseModel):
+    session_id: str
+    final_url: str
+    screenshot_base64: str | None = None
+    screenshot_mime: str | None = None
+
+
+class BrowserSessionCloseResponse(BaseModel):
+    session_id: str
+    closed: bool = False

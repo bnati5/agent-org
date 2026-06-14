@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Protocol
 
 from fastapi import FastAPI, HTTPException, Request
@@ -14,10 +14,23 @@ from browser_worker.models import (
     BrowserExtractResponse,
     BrowserReadRequest,
     BrowserReadResponse,
+    BrowserSessionCloseResponse,
+    BrowserSessionRef,
+    BrowserSessionResponse,
+    BrowserSessionScreenshotResponse,
+    BrowserSessionStartRequest,
+    BrowserSessionStepsRequest,
+    BrowserSessionStepsResponse,
     BrowserWorkflowRequest,
     BrowserWorkflowResponse,
 )
-from browser_worker.reader import BrowserReadError, BrowserReader, BrowserReadTimeout, ChromiumManager
+from browser_worker.reader import (
+    BrowserReadError,
+    BrowserReader,
+    BrowserReadTimeout,
+    BrowserSessionNotFound,
+    ChromiumManager,
+)
 from browser_worker.security import UrlPolicyError
 
 
@@ -45,6 +58,14 @@ class Reader(Protocol):
         include_screenshot: bool = False,
     ) -> BrowserWorkflowResponse: ...
 
+    async def start_session(self, url: str) -> BrowserSessionResponse: ...
+
+    async def run_session_steps(self, session_id: str, steps: list) -> BrowserSessionStepsResponse: ...
+
+    async def session_screenshot(self, session_id: str) -> BrowserSessionScreenshotResponse: ...
+
+    async def close_session(self, session_id: str) -> BrowserSessionCloseResponse: ...
+
 
 def create_app(settings: Settings | None = None, reader: Reader | None = None) -> FastAPI:
     active_settings = settings or Settings.from_env()
@@ -58,10 +79,13 @@ def create_app(settings: Settings | None = None, reader: Reader | None = None) -
 
         manager = ChromiumManager()
         await manager.start()
-        app.state.browser_reader = BrowserReader(manager.browser, active_settings)
+        reader_impl = BrowserReader(manager.browser, active_settings)
+        app.state.browser_reader = reader_impl
         try:
             yield
         finally:
+            with suppress(Exception):
+                await reader_impl.close_all_sessions()
             await manager.stop()
 
     app = FastAPI(title="browser-worker", version="0.1.0", lifespan=lifespan)
@@ -124,6 +148,45 @@ def create_app(settings: Settings | None = None, reader: Reader | None = None) -
             raise HTTPException(status_code=504, detail=str(exc)) from exc
         except BrowserReadError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/session/start", response_model=BrowserSessionResponse)
+    async def session_start(payload: BrowserSessionStartRequest, request: Request) -> BrowserSessionResponse:
+        try:
+            return await request.app.state.browser_reader.start_session(payload.url)
+        except UrlPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/session/steps", response_model=BrowserSessionStepsResponse)
+    async def session_steps(payload: BrowserSessionStepsRequest, request: Request) -> BrowserSessionStepsResponse:
+        try:
+            return await request.app.state.browser_reader.run_session_steps(payload.session_id, payload.steps)
+        except BrowserSessionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except UrlPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/session/screenshot", response_model=BrowserSessionScreenshotResponse)
+    async def session_screenshot(payload: BrowserSessionRef, request: Request) -> BrowserSessionScreenshotResponse:
+        try:
+            return await request.app.state.browser_reader.session_screenshot(payload.session_id)
+        except BrowserSessionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except BrowserReadTimeout as exc:
+            raise HTTPException(status_code=504, detail=str(exc)) from exc
+        except BrowserReadError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/browser/session/close", response_model=BrowserSessionCloseResponse)
+    async def session_close(payload: BrowserSessionRef, request: Request) -> BrowserSessionCloseResponse:
+        return await request.app.state.browser_reader.close_session(payload.session_id)
 
     return app
 
