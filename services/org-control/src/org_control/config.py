@@ -69,6 +69,20 @@ class Settings:
     research_cove_enabled: bool = True
     research_autoroute: bool = True
     research_progress_dir: Path = Path("runtime/research")
+    # Durable background-job spine (Slice 3B): long runs (research, paused signups) leave the
+    # request thread. SQLite for durable records, a bounded thread pool for execution. Workers
+    # are capped low because the single resident model on the 8 GB GPU serializes heavy work.
+    jobs_dir: Path = Path("runtime/jobs")
+    jobs_max_workers: int = 2
+    jobs_busy_timeout_seconds: float = 5.0
+    jobs_recent_limit: int = 50
+    # Keep the jobs table bounded: terminal jobs beyond the newest N are pruned. Non-terminal
+    # jobs are never pruned (restart recovery cleans those). Mirrors the audit log's retention.
+    jobs_retention_max: int = 500
+
+    @property
+    def jobs_db_path(self) -> Path:
+        return self.jobs_dir / "jobs.db"
 
 
 def _int_env(name: str, default: int) -> int:
@@ -157,4 +171,9 @@ def get_settings() -> Settings:
         research_cove_enabled=_bool_env("RESEARCH_COVE_ENABLED", True),
         research_autoroute=_bool_env("ORG_CONTROL_RESEARCH_AUTOROUTE", True),
         research_progress_dir=Path(os.getenv("RESEARCH_PROGRESS_DIR", "runtime/research")),
+        jobs_dir=Path(os.getenv("JOBS_DIR", "runtime/jobs")),
+        jobs_max_workers=max(1, min(_int_env("JOBS_MAX_WORKERS", 2), 8)),
+        jobs_busy_timeout_seconds=_float_env("JOBS_BUSY_TIMEOUT_SECONDS", 5.0),
+        jobs_recent_limit=max(1, min(_int_env("JOBS_RECENT_LIMIT", 50), 500)),
+        jobs_retention_max=max(50, min(_int_env("JOBS_RETENTION_MAX", 500), 50_000)),
     )

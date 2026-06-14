@@ -14,6 +14,7 @@ from org_control.config import Settings
 from org_control.graph.daily import daily_content_is_safe
 from org_control.graph.supervisor import SupervisorRunner
 from org_control.handoffs import HandoffRegistry
+from org_control.jobs import JobRunner
 from org_control.llm import LLMClient
 from org_control.maintenance import (
     build_lightweight_review,
@@ -54,10 +55,13 @@ from org_control.models import (
     MaintenanceReportResponse,
     ModelEvalRequest,
     ModelEvalResponse,
+    JobRecord,
+    JobsListResponse,
     OpportunityScanRequest,
     OpportunityScanResponse,
     PendingTask,
     PendingTasksResponse,
+    ResearchJobResponse,
     ResearchProgressResponse,
     ResearchRunRequest,
     ResearchRunResponse,
@@ -136,9 +140,11 @@ def create_router(
     llm: LLMClient,
     handoffs: HandoffRegistry,
     memory: SharedMemoryStore,
+    job_runner: JobRunner | None = None,
 ) -> APIRouter:
     router = APIRouter()
     actions = ActionLedger(settings=settings, audit=audit, llm=llm)
+    jobs = job_runner if job_runner is not None else JobRunner(settings)
 
     def require_gateway_token(request: Request) -> None:
         expected = settings.org_control_gateway_token.strip()
@@ -434,6 +440,64 @@ def create_router(
             action_id=result.action.action_id,
             **result.output,
         )
+
+    @router.post(
+        "/v1/research/jobs",
+        response_model=ResearchJobResponse,
+        dependencies=[Depends(require_gateway_token)],
+    )
+    def research_run_async(request: ResearchRunRequest) -> ResearchJobResponse:
+        """Submit a research run as a durable background job and return immediately.
+
+        A grounded run takes minutes; this hands back a job id so the caller never holds the
+        request open. Poll ``GET /v1/jobs/{job_id}`` for status, ``GET /v1/research/progress``
+        for the live stage, and ``GET /v1/actions/{action_id}`` for the verified report.
+        """
+
+        action = actions.propose(
+            ActionProposalRequest(
+                proposer="org_control",
+                department=request.department,
+                action_type="research_run",
+                target=" ".join(request.topic.split())[:500],
+                description=f"Run grounded deep research for the topic from {request.source}.",
+                risk="low",
+                payload={"topic_full": request.topic},
+            )
+        )
+        if not action.decision.allowed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=action.decision.reason)
+        if action.status != "approved":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=action.decision.reason)
+
+        action_id = action.action_id
+
+        def _run() -> None:
+            result = actions.execute(action_id, ActionExecuteRequest(actor="job"))
+            if result is None or result.output is None or "error" in (result.output or {}):
+                raise RuntimeError("research run failed")
+
+        job_id = jobs.submit(
+            "research_run",
+            _run,
+            action_id=action_id,
+            detail={"objective": action.target},
+        )
+        return ResearchJobResponse(
+            job_id=job_id, action_id=action_id, request_id=action.request_id, status="queued"
+        )
+
+    @router.get("/v1/jobs/{job_id}", response_model=JobRecord, dependencies=[Depends(require_gateway_token)])
+    def get_job(job_id: str) -> JobRecord:
+        record = jobs.get(job_id)
+        if record is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
+        return JobRecord(**record)
+
+    @router.get("/v1/jobs", response_model=JobsListResponse, dependencies=[Depends(require_gateway_token)])
+    def list_jobs(limit: int | None = None) -> JobsListResponse:
+        bounded = settings.jobs_recent_limit if limit is None else max(1, min(limit, settings.jobs_recent_limit))
+        return JobsListResponse(items=[JobRecord(**record) for record in jobs.recent(bounded)])
 
     @router.get(
         "/v1/research/progress",
