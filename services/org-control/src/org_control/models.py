@@ -429,6 +429,33 @@ class WorkItemsResponse(BaseModel):
     items: list[WorkItem] = Field(default_factory=list)
 
 
+class JobRecord(BaseModel):
+    """Durable record of a background job (Slice 3B)."""
+
+    job_id: str
+    kind: str
+    status: str
+    action_id: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+    error: str | None = None
+    detail: dict = Field(default_factory=dict)
+
+
+class JobsListResponse(BaseModel):
+    items: list[JobRecord] = Field(default_factory=list)
+
+
+class ResearchJobResponse(BaseModel):
+    """Returned when a research run is submitted asynchronously: poll the job, then read the
+    action result and live progress with the existing endpoints."""
+
+    job_id: str
+    action_id: str
+    request_id: str
+    status: str = "queued"
+
+
 class PendingTask(BaseModel):
     """One item in the owner's queue of things waiting on a human."""
 

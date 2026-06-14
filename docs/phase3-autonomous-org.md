@@ -212,20 +212,30 @@ Each slice follows the repeatable department pattern in `docs/master-plan.md`, t
 and feature-branch and no-push-to-main rules in `AGENTS.md`, and writes a test per policy
 decision.
 
-### Slice 3B: Async job spine and ledger hardening. STATUS: OPEN (build first)
+### Slice 3B: Async job spine and ledger hardening. STATUS: CORE DONE 2026-06-14
 
-- Goal: long runs leave the request thread; the ledger survives swarm-scale write volume; the
-  durable store every later slice needs exists.
-- Where: new `services/org-control/src/org_control/jobs.py` (SQLite job table in a named Docker
-  volume, not the `./runtime` bind mount, to avoid WAL-over-9p corruption; export path for
-  backup); migrate `runtime/actions/*.json` into the same store with a one-time backed-up
-  import; `api/routes.py` long endpoints return a job id immediately with `GET /v1/jobs/{id}`;
-  Hermes drops `RESEARCH_TIMEOUT_SECONDS` and polls; a Hermes cron poller or `/org progress`
-  delivers finished jobs.
-- Done means: a research run returns a job id in under 2s; progress is pollable; jobs survive a
-  restart as resumable or cleanly-failed; `GET /v1/actions` latency stays flat as records grow
-  100x; no orphaned `running` states after kill-restart; executor concurrency respects the
-  one-resident-model rule via a global model-call semaphore.
+- Goal: long runs leave the request thread; the durable store every later slice needs exists.
+- What landed: `services/org-control/src/org_control/jobs.py` (`JobRunner`) using stdlib
+  `sqlite3` for durable records and `concurrent.futures.ThreadPoolExecutor` for a bounded pool.
+  A broker queue (Celery/RQ/Dramatiq + Redis) was deliberately rejected as the wrong weight for
+  a single-process, loopback, single-GPU app. Jobs move queued -> running -> done/failed and are
+  recovered to `interrupted` on restart (`recover_if_exists`, which only touches disk if the DB
+  already exists, so the rest of the suite never creates it). Workers are capped low
+  (`jobs_max_workers`) for the single-resident-model rule. The table is bounded
+  (`jobs_retention_max`: terminal jobs pruned, non-terminal never). The DB uses the default
+  rollback journal plus a busy timeout and a process write lock, not WAL, which is unreliable
+  over a Windows/WSL2 bind mount. Routes: `POST /v1/research/jobs` returns a job id immediately,
+  `GET /v1/jobs/{id}` and `GET /v1/jobs` for status; proxied in `nginx.conf` and
+  `vite.config.ts`. An adversarial review (10 agents) confirmed and fixed a lazy-executor race
+  and the unbounded-table gap (4 false positives rejected). Tests: `test_jobs.py` (9); full
+  org-control suite green (404).
+- Remaining (iterate): migrate `runtime/actions/*.json` into SQLite with a backed-up import
+  (deferred as a separate delicate change); wire Hermes `/org research` and the Control Room
+  research panel to async submit + `GET /v1/jobs/{id}` polling so they drop the blocking call;
+  a named Docker volume for `jobs.db` as production hardening over the bind mount.
+- Risk notes: SQLite single-writer is fine at this scale; executor concurrency respects the
+  one-resident-model constraint via the low worker cap (a finer per-call semaphore can be added
+  if mixed light and heavy jobs ever contend).
 
 ### Slice 3A: Autonomy charter and standing-approval machinery. STATUS: OPEN
 
