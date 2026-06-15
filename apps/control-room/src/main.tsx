@@ -3338,10 +3338,64 @@ function App() {
   async function runResearch(topic: string) {
     setBusyResearch(true);
     try {
-      const result = await apiFetch<ResearchRunResult>("/research/run", {
-        method: "POST",
-        body: JSON.stringify({ topic: topic.trim(), department: "research", source: "control_room" }),
-      });
+      // Submit a durable background job and poll it, rather than holding one ~17 minute request.
+      // The run executes server-side, so it survives a closed tab; the live stage line is driven
+      // by the research-progress poll while busy.
+      const submit = await apiFetch<{ job_id: string; action_id: string; request_id: string }>(
+        "/research/jobs",
+        {
+          method: "POST",
+          body: JSON.stringify({ topic: topic.trim(), department: "research", source: "control_room" }),
+        },
+      );
+      const deadline = Date.now() + 30 * 60 * 1000;
+      let status = "queued";
+      let pollFailures = 0;
+      while (Date.now() < deadline) {
+        try {
+          const job = await apiFetch<{ status: string }>(`/jobs/${submit.job_id}`);
+          status = job.status;
+          pollFailures = 0;
+        } catch {
+          // A transient status-poll error must not abort a run whose durable job keeps going.
+          pollFailures += 1;
+          if (pollFailures >= 5) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+          continue;
+        }
+        if (status === "done" || status === "failed" || status === "interrupted") {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+      if (status !== "done") {
+        setNotice(
+          status === "failed" || status === "interrupted"
+            ? `Research job ${status}; nothing was invented. Try again.`
+            : "Research is still running in the background and will keep going. It will appear when finished.",
+        );
+        await refreshActions();
+        return;
+      }
+      const action = await apiFetch<ActionRecord>(`/actions/${submit.action_id}`);
+      const data = (action.result || {}) as Record<string, unknown>;
+      const result: ResearchRunResult = {
+        request_id: submit.request_id,
+        action_id: submit.action_id,
+        objective: String(data.objective ?? topic.trim()),
+        entity: String(data.entity ?? "result"),
+        verified: (data.verified as ResearchRecord[]) ?? [],
+        could_not_verify: (data.could_not_verify as ResearchRecord[]) ?? [],
+        provenance: (data.provenance as string[]) ?? [],
+        coverage_notes: (data.coverage_notes as string[]) ?? [],
+        next_search_plan: (data.next_search_plan as string[]) ?? [],
+        questions_for_user: (data.questions_for_user as string[]) ?? [],
+        requirements: (data.requirements as string[]) ?? [],
+        rounds_run: Number(data.rounds_run ?? 0),
+        telemetry: (data.telemetry as Record<string, unknown>) ?? {},
+      };
       setResearchRuns((current) => [result, ...current].slice(0, 6));
       setNotice(
         `Grounded research verified ${result.verified.length} result(s) from ${result.provenance.length} fetched pages; ${result.could_not_verify.length} could not be verified.`,
