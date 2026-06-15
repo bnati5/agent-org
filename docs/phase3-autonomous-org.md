@@ -229,10 +229,18 @@ decision.
   `vite.config.ts`. An adversarial review (10 agents) confirmed and fixed a lazy-executor race
   and the unbounded-table gap (4 false positives rejected). Tests: `test_jobs.py` (9); full
   org-control suite green (404).
+- Surface wiring DONE 2026-06-14: Hermes `/org research` and the Control Room research panel now
+  submit `POST /v1/research/jobs` and poll `GET /v1/jobs/{id}` (then read the report from the
+  action), so neither holds one ~17 minute socket; the run survives an org-control restart or a
+  closed tab. Both poll loops tolerate a few transient status-poll failures (give up after 5,
+  surfacing the durable job id) rather than aborting a run whose job is still going. A 17-agent
+  adversarial review confirmed and fixed that transient-tolerance gap (13 false positives
+  rejected). Tests: `test_hermes_plugin.py` research tests (submit-poll-format, still-running,
+  failed, transient-tolerance); Control Room build green; full suite 407.
 - Remaining (iterate): migrate `runtime/actions/*.json` into SQLite with a backed-up import
-  (deferred as a separate delicate change); wire Hermes `/org research` and the Control Room
-  research panel to async submit + `GET /v1/jobs/{id}` polling so they drop the blocking call;
-  a named Docker volume for `jobs.db` as production hardening over the bind mount.
+  (deferred as a separate delicate change); switch the org-control autoroute path
+  (`request_is_research_shaped`) to async too; a named Docker volume for `jobs.db` as production
+  hardening over the bind mount.
 - Risk notes: SQLite single-writer is fine at this scale; executor concurrency respects the
   one-resident-model constraint via the low worker cap (a finer per-call semaphore can be added
   if mixed light and heavy jobs ever contend).

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -32,8 +33,15 @@ SAFE_RESEARCH_FIELD_LIMIT = 30
 SAFE_RESEARCH_VALUE_LIMIT = 300
 SAFE_RESEARCH_NOTE_LIMIT = 280
 SAFE_RESEARCH_LIST_LIMIT = 8
-# A grounded run on the local 8 GB workhorse measured ~17 minutes; quality over speed.
+# A grounded run on the local 8 GB workhorse measured ~17 minutes; quality over speed. The run
+# now executes as a durable background job (Slice 3B), so the plugin polls short status calls
+# instead of holding one ~17 minute socket: the run survives an org-control restart and no single
+# request can time out. RESEARCH_TIMEOUT_SECONDS is the overall poll budget.
 RESEARCH_TIMEOUT_SECONDS = 1800.0
+RESEARCH_POLL_INTERVAL_SECONDS = 5.0
+RESEARCH_HTTP_TIMEOUT_SECONDS = 60.0
+# A transient status-poll blip must not abort a run whose durable job is still going.
+RESEARCH_POLL_MAX_FAILURES = 5
 SECRET_PATTERNS = [
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -736,21 +744,80 @@ def _safe_research_response(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _research_via_org_control(topic: str) -> dict[str, Any]:
+def _research_submit(topic: str) -> dict[str, str]:
     clean_topic = topic.strip()
     if not clean_topic:
         raise ValueError("usage: /org research <what to research>")
     data = _http_call(
         "POST",
-        f"{_org_control_url()}/v1/research/run",
+        f"{_org_control_url()}/v1/research/jobs",
         payload={
             "topic": clean_topic[:SAFE_RESEARCH_TOPIC_LIMIT],
             "department": "research",
             "source": _env("AGENT_ORG_CONTROL_SOURCE", "hermes_telegram") or "hermes_telegram",
         },
-        timeout=RESEARCH_TIMEOUT_SECONDS,
+        timeout=RESEARCH_HTTP_TIMEOUT_SECONDS,
     )
-    return _safe_research_response(data)
+    return {
+        "job_id": _bounded_safe_text(data.get("job_id", ""), 64, single_line=True),
+        "action_id": _bounded_safe_text(data.get("action_id", ""), 64, single_line=True),
+        "request_id": _bounded_safe_text(data.get("request_id", ""), 64, single_line=True),
+    }
+
+
+def _research_job_status(job_id: str) -> str:
+    data = _http_call(
+        "GET", f"{_org_control_url()}/v1/jobs/{job_id}", timeout=RESEARCH_HTTP_TIMEOUT_SECONDS
+    )
+    return _bounded_safe_text(data.get("status", ""), 32, single_line=True)
+
+
+def _research_report_from_action(action_id: str, request_id: str) -> dict[str, Any]:
+    data = _http_call(
+        "GET", f"{_org_control_url()}/v1/actions/{action_id}", timeout=RESEARCH_HTTP_TIMEOUT_SECONDS
+    )
+    result = data.get("result") if isinstance(data.get("result"), dict) else {}
+    merged = dict(result)
+    merged["request_id"] = request_id
+    merged["action_id"] = action_id
+    return _safe_research_response(merged)
+
+
+def _research_via_org_control(topic: str) -> dict[str, Any]:
+    """Submit a grounded research run as a durable job and poll it to completion.
+
+    Short status polls replace one ~17 minute socket: the run survives an org-control restart,
+    and no single request can time out. If the run is still going past the poll budget, surface
+    the job id so the owner can keep watching with /org progress instead of blocking forever.
+    """
+
+    submitted = _research_submit(topic)
+    job_id = submitted["job_id"]
+    elapsed = 0.0
+    status = "queued"
+    consecutive_failures = 0
+    while elapsed <= RESEARCH_TIMEOUT_SECONDS:
+        try:
+            status = _research_job_status(job_id)
+            consecutive_failures = 0
+        except Exception:
+            # A status-poll blip (brief 500, momentary unreachable) must not kill a run whose
+            # durable job is still going. Tolerate a few, then stop polling and surface the job id.
+            consecutive_failures += 1
+            if consecutive_failures >= RESEARCH_POLL_MAX_FAILURES:
+                break
+            time.sleep(RESEARCH_POLL_INTERVAL_SECONDS)
+            elapsed += RESEARCH_POLL_INTERVAL_SECONDS
+            continue
+        if status in {"done", "failed", "interrupted"}:
+            break
+        time.sleep(RESEARCH_POLL_INTERVAL_SECONDS)
+        elapsed += RESEARCH_POLL_INTERVAL_SECONDS
+    if status == "done":
+        return _research_report_from_action(submitted["action_id"], submitted["request_id"])
+    if status in {"failed", "interrupted"}:
+        raise RuntimeError(f"research job {status} (job {job_id[:8]}); try again")
+    raise RuntimeError(f"research is still running (job {job_id[:8]}); use /org progress to watch")
 
 
 def _format_research_response(data: dict[str, Any]) -> str:

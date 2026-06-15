@@ -1617,26 +1617,50 @@ _SAMPLE_RESEARCH_RESPONSE = {
 }
 
 
-def test_org_research_command_posts_topic_and_formats_grounded_report(monkeypatch):
-    plugin = load_plugin()
-    captured = {}
+def _make_research_async_urlopen(calls, *, job_status="done"):
+    """Route the async research flow: submit a job, poll it, then fetch the action result."""
 
     def fake_urlopen(request, timeout):
-        captured["url"] = request.full_url
-        captured["timeout"] = timeout
-        captured["payload"] = json.loads(request.data.decode("utf-8"))
-        return FakeResponse(_SAMPLE_RESEARCH_RESPONSE)
+        url = request.full_url
+        calls.append(
+            {
+                "url": url,
+                "method": request.get_method(),
+                "timeout": timeout,
+                "payload": json.loads(request.data.decode("utf-8")) if request.data else None,
+            }
+        )
+        if url.endswith("/v1/research/jobs"):
+            return FakeResponse(
+                {"job_id": "job-research-1", "action_id": "act-research-1", "request_id": "req-research-1", "status": "queued"}
+            )
+        if "/v1/jobs/" in url:
+            return FakeResponse({"job_id": "job-research-1", "status": job_status, "action_id": "act-research-1", "kind": "research_run"})
+        if "/v1/actions/" in url:
+            return FakeResponse({"action_id": "act-research-1", "status": "executed", "result": _SAMPLE_RESEARCH_RESPONSE})
+        raise AssertionError(f"unexpected url {url}")
+
+    return fake_urlopen
+
+
+def test_org_research_command_submits_a_job_polls_and_formats_the_report(monkeypatch):
+    plugin = load_plugin()
+    calls = []
 
     monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", _make_research_async_urlopen(calls))
 
     output = plugin._handle_org_command("research verified rentals near transit")
 
-    assert captured["url"] == "http://127.0.0.1:8000/v1/research/run"
-    assert captured["payload"]["topic"] == "verified rentals near transit"
-    assert captured["payload"]["source"] == "hermes_telegram"
-    # Long-running research uses its own extended timeout, not the default 30s.
-    assert captured["timeout"] == plugin.RESEARCH_TIMEOUT_SECONDS
+    # The run is submitted as a durable job, then polled with a short per-call timeout (no single
+    # ~17 minute socket), then its result is read from the action.
+    submit = calls[0]
+    assert submit["url"] == "http://127.0.0.1:8000/v1/research/jobs"
+    assert submit["payload"]["topic"] == "verified rentals near transit"
+    assert submit["payload"]["source"] == "hermes_telegram"
+    assert submit["timeout"] == plugin.RESEARCH_HTTP_TIMEOUT_SECONDS
+    assert any("/v1/jobs/job-research-1" in call["url"] for call in calls)
+    assert any("/v1/actions/act-research-1" in call["url"] for call in calls)
     # The verified listing, its real link, and the honest Unknown all reach the user.
     assert "Real Listing" in output
     assert "https://realsite.example/listing/1" in output
@@ -1647,6 +1671,60 @@ def test_org_research_command_posts_topic_and_formats_grounded_report(monkeypatc
     # Proactive contract: a blocked source becomes a stated requirement, not a bare cannot.
     assert "to get further, this needs:" in output
     assert "supervised browser session" in output
+
+
+def test_org_research_reports_job_still_running_past_budget(monkeypatch):
+    plugin = load_plugin()
+    calls = []
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", _make_research_async_urlopen(calls, job_status="running"))
+    monkeypatch.setattr(plugin.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(plugin, "RESEARCH_TIMEOUT_SECONDS", 0.0)  # one poll, then give up
+
+    output = plugin._handle_org_command("research verified rentals")
+    assert "still running" in output
+    assert "/org progress" in output
+    # It never fetched the action result, because the job had not finished.
+    assert not any("/v1/actions/" in call["url"] for call in calls)
+
+
+def test_org_research_reports_a_failed_job(monkeypatch):
+    plugin = load_plugin()
+    calls = []
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", _make_research_async_urlopen(calls, job_status="failed"))
+
+    output = plugin._handle_org_command("research verified rentals")
+    assert "research" in output and "failed" in output
+
+
+def test_org_research_tolerates_transient_poll_failures(monkeypatch):
+    plugin = load_plugin()
+    state = {"job_polls": 0}
+
+    def fake_urlopen(request, timeout):
+        url = request.full_url
+        if url.endswith("/v1/research/jobs"):
+            return FakeResponse(
+                {"job_id": "job-1", "action_id": "act-1", "request_id": "req-1", "status": "queued"}
+            )
+        if "/v1/jobs/" in url:
+            state["job_polls"] += 1
+            if state["job_polls"] <= 2:  # two transient blips, then it recovers
+                raise plugin.urllib.error.URLError("connection reset")
+            return FakeResponse({"job_id": "job-1", "status": "done", "action_id": "act-1"})
+        if "/v1/actions/" in url:
+            return FakeResponse({"action_id": "act-1", "status": "executed", "result": _SAMPLE_RESEARCH_RESPONSE})
+        raise AssertionError(f"unexpected url {url}")
+
+    monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(plugin.time, "sleep", lambda _seconds: None)
+
+    output = plugin._handle_org_command("research verified rentals")
+    # A blip did not abort the run; it polled through and delivered the report.
+    assert state["job_polls"] >= 3
+    assert "Real Listing" in output
 
 
 def test_org_research_command_requires_topic(monkeypatch):
@@ -1665,11 +1743,8 @@ def test_agentorg_research_tool_returns_user_ready_report_text(monkeypatch):
 
     plugin = load_plugin()
 
-    def fake_urlopen(request, timeout):
-        return FakeResponse(_SAMPLE_RESEARCH_RESPONSE)
-
     monkeypatch.setenv("AGENT_ORG_CONTROL_URL", "http://127.0.0.1:8000")
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", _make_research_async_urlopen([]))
 
     output = plugin._handle_agentorg_research({"topic": "verified rentals"})
 
