@@ -17,6 +17,41 @@ def _settings(tmp_path, **overrides):
     return Settings(**values)
 
 
+def test_shared_gateway_and_human_token_cannot_approve(tmp_path):
+    settings = _settings(tmp_path, org_control_gateway_token="same", human_approval_token="same")
+    headers = {"X-Agent-Org-Token": "same", "X-Agent-Org-Human-Token": "same"}
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/v1/actions/example/approve", headers=headers, json={})
+        assert response.status_code == 403
+
+
+def test_rejection_authority_and_audit_identity(tmp_path):
+    settings = _settings(tmp_path, org_control_gateway_token="gateway-test", human_approval_token="human-test")
+    human = {"X-Agent-Org-Human-Token": "human-test"}
+    with TestClient(create_app(settings), headers={"X-Agent-Org-Token": "gateway-test"}) as client:
+        for approved in (False, True):
+            proposal = client.post("/v1/actions/propose", json={
+                "proposer": "human", "action_type": "browser_read",
+                "target": "agent-org://local-test-page", "description": "Review test",
+            }).json()
+            url = "/v1/actions/" + proposal["action_id"]
+            if approved:
+                assert client.post(url + "/approve", headers=human, json={}).json()["status"] == "approved"
+                for headers in ({}, {"X-Agent-Org-Human-Token": "wrong"}):
+                    denied = client.post(url + "/reject", headers=headers, json={"actor": "human"})
+                    assert denied.status_code == 401
+                    assert client.get(url).json()["status"] == "approved"
+                client.post(url + "/execute", json={"actor": "human", "dry_run": True})
+            result = client.post(url + "/reject", headers=human if approved else {}, json={"actor": "human"})
+            assert result.json()["status"] == "rejected"
+            events = client.get("/v1/audit/" + proposal["request_id"]).json()["records"]
+            actors = {event["event_type"]: event["from_agent"] for event in events}
+            assert actors["action_proposed"] == "gateway"
+            assert actors["action_rejected"] == ("human" if approved else "gateway")
+            if approved:
+                assert actors["action_dry_run"] == "gateway"
+
+
 def test_local_browser_read_action_requires_approval_then_can_execute_and_audit(tmp_path):
     app = create_app(_settings(tmp_path, human_approval_token="human-token"))
     client = TestClient(app)

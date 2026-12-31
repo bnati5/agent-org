@@ -1481,9 +1481,11 @@ def test_approve_command_returns_block_reason_when_approve_fails(monkeypatch):
 
 def test_deny_command_rejects_action(monkeypatch):
     plugin = load_plugin()
+    monkeypatch.setenv("AGENT_ORG_CONTROL_HUMAN_TOKEN", "human-test")
     captured = {}
 
     def fake_urlopen(request, timeout):
+        captured["token"] = request.get_header("X-agent-org-human-token")
         captured["url"] = request.full_url
         captured["method"] = request.get_method()
         captured["payload"] = json.loads(request.data.decode("utf-8"))
@@ -1496,6 +1498,7 @@ def test_deny_command_rejects_action(monkeypatch):
     result = plugin._handle_deny_command("aaaaaaaa-0000-0000-0000-000000000001")
 
     assert "reject" in captured["url"]
+    assert captured["token"] == "human-test"
     assert captured["payload"]["actor"] == "human"
     assert captured["payload"]["reason"] == "denied via telegram"
     assert "denied" in result

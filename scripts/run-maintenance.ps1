@@ -122,11 +122,27 @@ function Test-NoTrackedSecrets {
 function Test-PythonDependencyAudit {
     $auditDir = Join-Path $OutputDir "audits"
     New-Item -ItemType Directory -Force -Path $auditDir | Out-Null
+    $auditLog = Join-Path $auditDir "pip-audit.txt"
+    $failed = @()
+    Set-Content -Path $auditLog -Value "Python dependency audit" -Encoding UTF8
     foreach ($service in @("org-control", "browser-worker", "egress-proxy", "deep-research-worker")) {
         $serviceDir = Join-Path $RepoRoot "services\$service"
         $requirements = Join-Path $auditDir "$service-requirements.txt"
-        Invoke-Native -File "uv" -CommandArgs @("export", "--format", "requirements.txt", "--all-extras", "--no-hashes", "--no-emit-project", "--no-emit-local", "--output-file", $requirements) -WorkingDirectory $serviceDir
-        Invoke-Native -File "uvx" -CommandArgs @("pip-audit", "-r", $requirements) -WorkingDirectory $RepoRoot
+        Add-Content -Path $auditLog -Value "## $service" -Encoding UTF8
+        try {
+            Invoke-Native -File "uv" -CommandArgs @("export", "--format", "requirements.txt", "--all-extras", "--no-hashes", "--no-emit-project", "--no-emit-local", "--output-file", $requirements) -WorkingDirectory $serviceDir
+            & uvx pip-audit -r $requirements | Add-Content -Path $auditLog -Encoding UTF8
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip-audit failed"
+            }
+        }
+        catch {
+            $failed += $service
+            Add-Content -Path $auditLog -Value "Audit failed or reported vulnerabilities." -Encoding UTF8
+        }
+    }
+    if ($failed.Count) {
+        throw "Python audit failed for $($failed -join ', '); see audits/pip-audit.txt and job logs."
     }
 }
 

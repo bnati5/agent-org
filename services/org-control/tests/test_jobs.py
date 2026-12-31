@@ -9,15 +9,18 @@ and lands a verified report on the action while live progress is pollable.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import UTC, datetime
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
 from org_control.config import Settings
-from org_control.jobs import JobRunner
+from org_control.jobs import JOB_DETAIL_MAX_CHARS, JobRunner
 from org_control.main import create_app
 from org_control.research.acquire import WebAcquisition
 
@@ -73,6 +76,82 @@ def test_failing_job_is_recorded_failed_not_hung(tmp_path):
     runner.shutdown()
 
 
+def test_oversized_detail_is_valid_bounded_json(tmp_path):
+    settings = _settings(tmp_path)
+    runner = JobRunner(settings)
+    job_id = runner.submit("unit", lambda: None, detail={"objective": "\u2603" * 500})
+    record = _wait_for(runner, job_id, {"done"})
+    runner.shutdown()
+    with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
+        raw = conn.execute("SELECT detail FROM jobs").fetchone()[0]
+    assert len(raw) <= JOB_DETAIL_MAX_CHARS
+    assert json.loads(raw) == record["detail"] == {"truncated": True}
+
+
+def test_redaction_at_rest_and_on_legacy_reads(tmp_path):
+    settings = _settings(tmp_path, org_control_gateway_token="test-marker")
+    runner = JobRunner(settings)
+
+    def fail():
+        raise RuntimeError("failed test-marker")
+
+    detail = {"items": [{"api_key": "hidden-value"}], "note": "test-marker"}
+    job_id = runner.submit("test-marker", fail, action_id="test-marker", detail=detail)
+    _wait_for(runner, job_id, {"failed"})
+    runner.shutdown()
+    with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
+        row = conn.execute("SELECT * FROM jobs").fetchone()
+        assert "test-marker" not in str(row)
+        assert "hidden-value" not in str(row)
+        conn.execute("UPDATE jobs SET detail = ?", (json.dumps(detail),))
+        conn.commit()
+    assert runner.recent(1)[0]["detail"]["items"][0]["api_key"] == "[redacted]"
+    assert runner.get(job_id)["detail"]["note"] == "[redacted]"
+
+
+def test_shutdown_interrupts_only_queued_work(tmp_path):
+    runner = JobRunner(_settings(tmp_path, jobs_max_workers=1))
+    release = threading.Event()
+    ran = threading.Event()
+    first = runner.submit("unit", lambda: release.wait(5))
+    try:
+        _wait_for(runner, first, {"running"})
+        second = runner.submit("unit", ran.set)
+        assert runner.recover_if_exists() == 0
+        runner.shutdown()
+        assert runner.get(second)["status"] == "interrupted"
+    finally:
+        release.set()
+        runner.shutdown()
+    _wait_for(runner, first, {"done"})
+    assert not ran.is_set()
+
+
+def test_enqueue_failure_leaves_no_queued_row(tmp_path):
+    runner = JobRunner(_settings(tmp_path))
+    with patch.object(runner, "_pool") as pool:
+        pool.return_value.submit.side_effect = RuntimeError("pool unavailable")
+        try:
+            runner.submit("unit", lambda: None)
+        except RuntimeError as exc:
+            assert str(exc) == "pool unavailable"
+        else:
+            raise AssertionError("expected submission to fail")
+    assert runner.recent(1) == []
+
+
+def test_setup_error_closes_connection(tmp_path):
+    runner = JobRunner(_settings(tmp_path))
+    conn = Mock()
+    conn.execute.side_effect = sqlite3.OperationalError()
+    with patch("org_control.jobs.sqlite3.connect", return_value=conn):
+        try:
+            runner._connect()
+        except sqlite3.OperationalError:
+            pass
+    conn.close.assert_called_once()
+
+
 def test_store_is_lazy_no_db_until_first_submit(tmp_path):
     settings = _settings(tmp_path)
     runner = JobRunner(settings)
@@ -87,28 +166,29 @@ def test_store_is_lazy_no_db_until_first_submit(tmp_path):
     runner.shutdown()
 
 
-def test_recover_marks_a_stale_running_job_interrupted(tmp_path):
+def test_recover_marks_stale_running_and_queued_jobs_interrupted(tmp_path):
     settings = _settings(tmp_path)
     runner = JobRunner(settings)
     runner.submit("unit", lambda: None)
     _wait_for(runner, runner.recent(1)[0]["job_id"], {"done"})
     runner.shutdown()
 
-    # Simulate a job the previous process left mid-flight.
-    with sqlite3.connect(settings.jobs_db_path) as conn:
-        conn.execute(
+    # Simulate work the previous process left mid-flight.
+    with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
+        conn.executemany(
             "INSERT INTO jobs (job_id, kind, status, action_id, created_at, updated_at, error, detail) "
-            "VALUES ('stale', 'research_run', 'running', 'act-1', ?, ?, NULL, '{}')",
-            (NOW.isoformat(), NOW.isoformat()),
+            "VALUES (?, 'research_run', ?, 'act-1', ?, ?, NULL, '{}')",
+            [(state, state, NOW.isoformat(), NOW.isoformat()) for state in ("running", "queued")],
         )
         conn.commit()
 
     # A fresh runner (new process) recovers it on startup.
     recovered = JobRunner(settings).recover_if_exists()
-    assert recovered == 1
-    with sqlite3.connect(settings.jobs_db_path) as conn:
-        status = conn.execute("SELECT status FROM jobs WHERE job_id = 'stale'").fetchone()[0]
-    assert status == "interrupted"
+    assert recovered == 2
+    assert JobRunner(settings).recover_if_exists() == 0
+    with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
+        states = conn.execute("SELECT status FROM jobs ORDER BY status").fetchall()
+    assert states == [("done",), ("interrupted",), ("interrupted",)]
 
 
 def test_terminal_jobs_are_pruned_beyond_retention_max(tmp_path):
@@ -120,7 +200,7 @@ def test_terminal_jobs_are_pruned_beyond_retention_max(tmp_path):
     # Wait until every submitted job is terminal (do not wait per-id; early jobs get pruned).
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        with sqlite3.connect(settings.jobs_db_path) as conn:
+        with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
             active = conn.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')"
             ).fetchone()[0]
@@ -128,10 +208,8 @@ def test_terminal_jobs_are_pruned_beyond_retention_max(tmp_path):
             break
         time.sleep(0.02)
 
-    # One more submit triggers a final prune pass after the burst drained.
-    final = runner.submit("unit", lambda: None)
-    _wait_for(runner, final, {"done"})
-    with sqlite3.connect(settings.jobs_db_path) as conn:
+    assert active == 0
+    with closing(sqlite3.connect(settings.jobs_db_path)) as conn:
         total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
     assert total <= 50  # bounded; the oldest terminal jobs were pruned
     runner.shutdown()

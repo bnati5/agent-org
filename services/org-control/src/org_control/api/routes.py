@@ -159,10 +159,10 @@ def create_router(
 
     def require_human_approval_token(request: Request) -> None:
         expected = settings.human_approval_token.strip()
-        if not expected:
+        if not expected or compare_digest(expected.encode(), settings.org_control_gateway_token.strip().encode()):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="human approval token is not configured",
+                detail="a distinct human approval token is not configured",
             )
         provided = request.headers.get("X-Agent-Org-Human-Token", "")
         if not provided or not compare_digest(provided, expected):
@@ -170,6 +170,12 @@ def create_router(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="valid human approval token required",
             )
+
+    def authenticated_actor(request: Request) -> str:
+        if "X-Agent-Org-Human-Token" in request.headers:
+            require_human_approval_token(request)
+            return "human"
+        return "gateway"
 
     def audit_memory_write(*, request_id: str, result: MemoryWriteResult, source: str) -> None:
         audit.write(
@@ -564,7 +570,7 @@ def create_router(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
         action = actions.propose(
             ActionProposalRequest(
-                proposer=request.source,
+                proposer="org_control",
                 department="maintenance",
                 action_type="maintenance_report",
                 target=report["report_id"],
@@ -937,8 +943,8 @@ def create_router(
         return AuditQueryResponse(request_id=request_id, records=audit.get_records(request_id))
 
     @router.post("/v1/actions/propose", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
-    def propose_action(request: ActionProposalRequest) -> ActionRecord:
-        return actions.propose(request)
+    def propose_action(request: ActionProposalRequest, actor: str = Depends(authenticated_actor)) -> ActionRecord:
+        return actions.propose(request.model_copy(update={"proposer": actor}))
 
     @router.get("/v1/actions", response_model=ActionListResponse, dependencies=[Depends(require_gateway_token)])
     def list_actions(request_id: str | None = None) -> ActionListResponse:
@@ -957,21 +963,26 @@ def create_router(
         dependencies=[Depends(require_gateway_token), Depends(require_human_approval_token)],
     )
     def approve_action(action_id: str, request: ActionDecisionRequest) -> ActionRecord:
+        if request.actor != "human":
+            request = request.model_copy(update={"actor": "gateway"})
         action = actions.approve(action_id, request)
         if action is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
         return action
 
     @router.post("/v1/actions/{action_id}/reject", response_model=ActionRecord, dependencies=[Depends(require_gateway_token)])
-    def reject_action(action_id: str, request: ActionDecisionRequest) -> ActionRecord:
-        action = actions.reject(action_id, request)
+    def reject_action(action_id: str, request: ActionDecisionRequest, actor: str = Depends(authenticated_actor)) -> ActionRecord:
+        try:
+            action = actions.reject(action_id, request.model_copy(update={"actor": actor}))
+        except PermissionError as error:
+            raise HTTPException(status_code=401, detail="human token required to revoke approval") from error
         if action is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
         return action
 
     @router.post("/v1/actions/{action_id}/execute", response_model=ActionExecuteResponse, dependencies=[Depends(require_gateway_token)])
-    def execute_action(action_id: str, request: ActionExecuteRequest) -> ActionExecuteResponse:
-        response = actions.execute(action_id, request)
+    def execute_action(action_id: str, request: ActionExecuteRequest, actor: str = Depends(authenticated_actor)) -> ActionExecuteResponse:
+        response = actions.execute(action_id, request.model_copy(update={"actor": actor}))
         if response is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
         return response
@@ -984,7 +995,7 @@ def create_router(
     def resume_action(action_id: str, request: ActionDecisionRequest) -> ActionExecuteResponse:
         # Resuming a paused signup means the owner is present and just solved a CAPTCHA or
         # verification live, so it carries the same human-approval token as approve.
-        response = actions.resume(action_id, request)
+        response = actions.resume(action_id, request.model_copy(update={"actor": "human"}))
         if response is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="action not found")
         return response

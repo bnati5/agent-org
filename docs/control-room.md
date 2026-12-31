@@ -56,7 +56,7 @@ Rules:
 - Tokens are not stored in browser `localStorage`.
 - The browser calls only allowlisted `/api/...` routes without auth headers.
 - The Docker proxy adds `X-Agent-Org-Token` before forwarding to `org-control`.
-- The Docker proxy adds `X-Agent-Org-Human-Token` only for the approve endpoint.
+- The Docker proxy adds `X-Agent-Org-Human-Token` for approval and rejection. Revoking an approved action requires human authorization. A gateway may reject a pending proposal.
 - If the API returns 401, run token setup and rebuild the stack.
 
 ## Control Room API Allowlist

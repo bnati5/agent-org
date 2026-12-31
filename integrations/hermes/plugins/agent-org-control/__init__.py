@@ -1511,11 +1511,15 @@ def _handle_deny_command(raw_args: str) -> str:
             if resolve_error == "not_found":
                 return "action ID prefix was not found; run /org actions and copy the ID again"
             return "usage: /org deny <action_id>"
+        token = _env("AGENT_ORG_CONTROL_HUMAN_TOKEN")
         action = _http_call(
             "POST",
             f"{_org_control_url()}/v1/actions/{action_id}/reject",
-            payload={"actor": "human", "reason": "denied via telegram"},
+            payload={"actor": "human" if token else "gateway", "reason": "denied via telegram"},
+            extra_headers={HUMAN_TOKEN_HEADER: token} if token else None,
         )
+        if action.get("status") != "rejected":
+            return "deny blocked: action is no longer eligible"
         short_id = str(action.get("action_id", action_id))[:8]
         return f"denied [{short_id}] status: {action.get('status')}"
     except Exception as error:
