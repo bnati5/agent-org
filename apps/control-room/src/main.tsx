@@ -29,6 +29,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { countActions, matchesQueue, queueLabel, statusKey, statusText, type QueueFilter } from "./actionStatus";
 import "./styles.css";
 
 const DEFAULT_API_BASE = "/api";
@@ -49,7 +50,6 @@ type PolicyDecision = {
   required_approval_level: string | null;
 };
 
-type ActionStatus = "proposed" | "approved" | "rejected" | "executed" | "blocked" | "failed";
 type ActionRisk = "low" | "medium" | "high";
 type ActionType =
   | "browser_read"
@@ -68,7 +68,7 @@ type ActionRecord = {
   request_id: string;
   created_at: string;
   updated_at: string;
-  status: ActionStatus;
+  status: string;
   proposer: string;
   department: string;
   action_type: string;
@@ -554,10 +554,6 @@ function formatTime(value: string) {
   }).format(new Date(value));
 }
 
-function statusText(status: ActionStatus) {
-  return status.charAt(0).toUpperCase() + status.slice(1);
-}
-
 function summarizeText(value: string, maxLength = 190) {
   const clean = value.replace(/\s+/g, " ").trim();
   if (clean.length <= maxLength) {
@@ -762,22 +758,6 @@ function formatActionResult(result: Record<string, unknown> | null) {
   return JSON.stringify(result, null, 2);
 }
 
-function queueLabel(status: ActionStatus) {
-  if (status === "proposed") {
-    return "Needs you";
-  }
-  if (status === "approved") {
-    return "Ready";
-  }
-  if (status === "executed") {
-    return "Done";
-  }
-  if (status === "failed") {
-    return "Failed";
-  }
-  return "Closed";
-}
-
 function actionVerb(actionType: string) {
   const labels: Record<string, string> = {
     browser_read: "Read",
@@ -945,7 +925,8 @@ function deriveRequestStages(item: WorkItem): Stage[] {
 
 function deriveActionStages(action: ActionRecord): Stage[] {
   const proposed = Boolean(action.created_at);
-  const approved = action.status === "approved" || action.status === "executed" || action.status === "failed";
+  const paused = action.status === "awaiting_human";
+  const approved = paused || action.status === "approved" || action.status === "executed" || action.status === "failed";
   const executed = action.status === "executed";
   const failed = action.status === "failed";
   const blocked = action.status === "blocked" || action.status === "rejected" || failed;
@@ -967,13 +948,13 @@ function deriveActionStages(action: ActionRecord): Stage[] {
       key: "approval",
       label: "Approval",
       state: approved ? "complete" : action.status === "proposed" ? "active" : blocked ? "blocked" : "waiting",
-      detail: action.status === "proposed" ? "Waiting for your decision." : `Status is ${action.status}.`,
+      detail: action.status === "proposed" ? "Waiting for your decision." : `Status is ${statusText(action.status)}.`,
     },
     {
       key: "execution",
       label: "Execution",
       state: executed ? "complete" : action.status === "approved" ? "active" : blocked ? "blocked" : "waiting",
-      detail: executed ? "Execution result is available." : failed ? "Execution failed. See the result and audit." : "Runs only after approval.",
+      detail: paused ? "Paused for a human step." : executed ? "Execution result is available." : failed ? "Execution failed. See the result and audit." : "Runs only after approval.",
     },
   ];
 }
@@ -984,7 +965,7 @@ function SystemStrip({
   activeWorkCount,
 }: {
   system: SystemState;
-  actionCounts: Record<ActionStatus, number>;
+  actionCounts: ReturnType<typeof countActions>;
   activeWorkCount: number;
 }) {
   const systemOk = system.health === "ok" && system.models === "ok";
@@ -1011,7 +992,7 @@ function SystemStrip({
       ringClass: "amber",
       icon: <ListChecks size={18} />,
       label: "Needs you",
-      value: `${actionCounts.proposed}`,
+      value: `${actionCounts.needsYou}`,
       detail: `${actionCounts.approved} ready to run`,
     },
     {
@@ -1222,7 +1203,7 @@ function WorkstreamPanel({
           </div>
           {recentActions.map((action) => (
             <motion.button className="mini-action" type="button" key={action.action_id} onClick={() => onSelectAction(action)} whileHover={{ x: 4 }}>
-              <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
+              <span className={`status-pill ${statusKey(action.status)}`}>{queueLabel(action.status)}</span>
               <strong>{actionVerb(action.action_type)}</strong>
               <span>{shortId(action.action_id)}</span>
             </motion.button>
@@ -1518,16 +1499,10 @@ function ActionQueue({
   onExecute: (action: ActionRecord) => void;
   busyActionId: string;
 }) {
-  const [filter, setFilter] = useState<"needs_you" | "ready" | "all">("needs_you");
+  const [filter, setFilter] = useState<QueueFilter>("needs_you");
   const filtered = useMemo(() => {
-    const sorted = actions.slice().sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
-    if (filter === "needs_you") {
-      return sorted.filter((action) => action.status === "proposed");
-    }
-    if (filter === "ready") {
-      return sorted.filter((action) => action.status === "approved");
-    }
-    return sorted;
+    return actions.filter((action) => matchesQueue(action.status, filter))
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
   }, [actions, filter]);
 
   const counts = useMemo(() => countActions(actions), [actions]);
@@ -1546,13 +1521,14 @@ function ActionQueue({
 
       <div className="segmented">
         <button className={filter === "needs_you" ? "active" : ""} type="button" onClick={() => setFilter("needs_you")}>
-          Needs you <span>{counts.proposed}</span>
+          Needs you <span>{counts.needsYou}</span>
         </button>
         <button className={filter === "ready" ? "active" : ""} type="button" onClick={() => setFilter("ready")}>
           Ready <span>{counts.approved}</span>
         </button>
         <button className={filter === "all" ? "active" : ""} type="button" onClick={() => setFilter("all")}>
           All <span>{actions.length}</span>
+          {counts.unknown > 0 && <span>{counts.unknown} unknown</span>}
         </button>
       </div>
 
@@ -1573,7 +1549,7 @@ function ActionQueue({
             >
               <button className="queue-main" type="button" onClick={() => onSelect(action)}>
                 <div>
-                  <span className={`status-pill ${action.status}`}>{queueLabel(action.status)}</span>
+                  <span className={`status-pill ${statusKey(action.status)}`}>{queueLabel(action.status)}</span>
                   <strong>{actionVerb(action.action_type)}</strong>
                 </div>
                 <span className="mono-link">{shortId(action.action_id)}</span>
@@ -1585,7 +1561,7 @@ function ActionQueue({
               )}
               <div className="queue-meta">
                 <span className={`status-pill ${action.risk}`}>risk {action.risk}</span>
-                <span>{action.decision.required_approval_level || (action.status === "approved" ? "auto-approved" : "no approval needed")}</span>
+                <span>{action.status === "awaiting_human" ? "Solve and resume" : action.decision.required_approval_level || (action.status === "approved" ? "auto-approved" : "no approval needed")}</span>
               </div>
               <div className="reason-box compact">{action.decision.reason}</div>
               <div className="queue-buttons">
@@ -1647,7 +1623,7 @@ function DetailsPanel({
         <div className="detail-grid">
           <div>
             <span>Status</span>
-            <strong>{action.status}</strong>
+            <strong>{statusText(action.status)}</strong>
           </div>
           <div>
             <span>Risk</span>
@@ -2460,17 +2436,21 @@ function DailyAssistantPanel({
   );
 }
 
-function TaskQueuePanel({ tasks }: { tasks: PendingTask[] }) {
+function TaskQueuePanel({ tasks }: { tasks: PendingTask[] | null | undefined }) {
   return (
     <MotionPanel className="simple-opportunity-panel" delay={0.08}>
       <div className="simple-panel-head">
         <div>
           <span className="eyebrow">Waiting on you</span>
-          <h2>Your task queue</h2>
+          <h2>Your task queue{tasks && ` (${tasks.length})`}</h2>
         </div>
         <ListChecks size={19} />
       </div>
-      {tasks.length === 0 ? (
+      {!tasks ? (
+        <div className="empty-state compact">
+          {tasks === null ? "Task queue unavailable. Check the action queue in Tools." : "Loading tasks..."}
+        </div>
+      ) : tasks.length === 0 ? (
         <div className="empty-state compact">
           Nothing is waiting on you. The agent does what it safely can on its own and only queues a
           task here when it genuinely needs you, like solving a CAPTCHA in a signup it is doing as you.
@@ -3034,21 +3014,6 @@ function ToolsDrawer({
   );
 }
 
-function countActions(actions: ActionRecord[]): Record<ActionStatus, number> {
-  const next: Record<ActionStatus, number> = {
-    proposed: 0,
-    approved: 0,
-    rejected: 0,
-    executed: 0,
-    blocked: 0,
-    failed: 0,
-  };
-  for (const action of actions) {
-    next[action.status] += 1;
-  }
-  return next;
-}
-
 function App() {
   const [system, setSystem] = useState<SystemState>(emptySystem);
   const [actions, setActions] = useState<ActionRecord[]>([]);
@@ -3056,7 +3021,7 @@ function App() {
   const [selectedWorkId, setSelectedWorkId] = useState("");
   const [selectedOutcomeId, setSelectedOutcomeId] = useState("");
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
-  const [pendingTasks, setPendingTasks] = useState<PendingTask[]>([]);
+  const [pendingTasks, setPendingTasks] = useState<PendingTask[] | null>();
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
@@ -3089,7 +3054,7 @@ function App() {
   const activeWorkCount = workItems.filter((item) => item.status === "running").length;
   const hasSystemError = system.health === "error" || system.models === "error";
   const systemReady = system.health === "ok" && system.models === "ok";
-  const hasPendingApproval = actionCounts.proposed > 0;
+  const needsAttention = actionCounts.needsYou > 0;
   const motionActive =
     busyRequest ||
     busyStatus ||
@@ -3100,7 +3065,7 @@ function App() {
     busyMaintenance ||
     Boolean(busyActionId) ||
     activeWorkCount > 0;
-  const attentionActive = hasPendingApproval || hasSystemError;
+  const attentionActive = needsAttention || hasSystemError;
 
   function handleApiError(error: unknown) {
     const apiError = error as ApiError;
@@ -3199,10 +3164,10 @@ function App() {
         }
         return data.actions.find((action) => action.action_id === current.action_id) || null;
       });
-      void refreshTasks();
     } catch (error) {
       handleApiError(error);
     }
+    await refreshTasks();
   }
 
   async function refreshMaintenance(showError = false) {
@@ -3221,12 +3186,13 @@ function App() {
       const data = await apiFetch<{ items: PendingTask[] }>("/tasks/pending");
       setPendingTasks(data.items);
     } catch (error) {
+      setPendingTasks(null);
       handleApiError(error);
     }
   }
 
   async function refreshAll() {
-    await Promise.all([refreshSystem(), refreshActions(), refreshMaintenance(false), refreshTasks()]);
+    await Promise.all([refreshSystem(), refreshActions(), refreshMaintenance(false)]);
   }
 
   async function submitOrgRequest(message: string, routeDaily = true) {
@@ -3574,7 +3540,7 @@ function App() {
       setSelectedAction(executed.action);
       setSelectedWorkId("");
       setAuditRequestId(executed.action.request_id);
-      setNotice(executed.output ? `Executed ${shortId(executed.action.action_id)}.` : `Execution blocked for ${shortId(executed.action.action_id)}.`);
+      setNotice(`${statusText(executed.action.status)} ${shortId(executed.action.action_id)}.`);
       await refreshActions();
       await loadAuditFor(executed.action.request_id, false);
     } catch (error) {
@@ -3631,7 +3597,7 @@ function App() {
             <ShieldCheck size={15} />
             {systemReady ? "Ready" : "Checking"}
           </span>
-          {hasPendingApproval && <span className="mode-pill attention">{actionCounts.proposed} needs you</span>}
+          {needsAttention && <span className="mode-pill attention">{actionCounts.needsYou} needs you</span>}
           <button className="button" type="button" onClick={() => void refreshAll()} disabled={busyStatus}>
             <RefreshCcw size={16} />
             Refresh

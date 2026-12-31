@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -95,6 +97,32 @@ class ActionLedger:
 
     def _path_for(self, action_id: str) -> Path:
         return self.action_dir / f"{action_id}.json"
+
+    @contextmanager
+    def _locked_action(self, action_id: str) -> Iterator[ActionRecord | None]:
+        safe_id = self._safe_action_id(action_id)
+        if safe_id is None or not self._path_for(safe_id).exists():
+            yield None
+            return
+        # Lock a stable sibling: _write replaces the JSON inode. Closing the
+        # handle releases the lock; unlinking it could split queued callers.
+        with self._path_for(safe_id).with_suffix(".lock").open("a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+                import time
+
+                handle.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except PermissionError:
+                        time.sleep(0.02)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield self.get(safe_id)
 
     def _write(self, action: ActionRecord) -> ActionRecord:
         safe_action = action.model_copy(
@@ -214,9 +242,10 @@ class ActionLedger:
         return actions[:bounded]
 
     def approve(self, action_id: str, request: ActionDecisionRequest) -> ActionRecord | None:
-        action = self.get(action_id)
-        if action is None:
-            return None
+        with self._locked_action(action_id) as action:
+            return self._approve(action, request) if action else None
+
+    def _approve(self, action: ActionRecord, request: ActionDecisionRequest) -> ActionRecord:
         if action.status != "proposed":
             decision = PolicyDecision(
                 allowed=False,
@@ -242,9 +271,14 @@ class ActionLedger:
         return action
 
     def reject(self, action_id: str, request: ActionDecisionRequest) -> ActionRecord | None:
-        action = self.get(action_id)
-        if action is None:
-            return None
+        with self._locked_action(action_id) as action:
+            return self._reject(action, request) if action else None
+
+    def _reject(self, action: ActionRecord, request: ActionDecisionRequest) -> ActionRecord:
+        if action.status == "approved" and request.actor != "human":
+            reason = "only a human can reject an approved action"
+            self._audit(action=action, event_type="policy_block", allowed=False, reason=reason, actor=request.actor)
+            raise PermissionError(reason)
         if action.status not in {"proposed", "approved"}:
             decision = PolicyDecision(
                 allowed=False,
@@ -260,9 +294,10 @@ class ActionLedger:
         return action
 
     def execute(self, action_id: str, request: ActionExecuteRequest) -> ActionExecuteResponse | None:
-        action = self.get(action_id)
-        if action is None:
-            return None
+        with self._locked_action(action_id) as action:
+            return self._execute(action, request) if action else None
+
+    def _execute(self, action: ActionRecord, request: ActionExecuteRequest) -> ActionExecuteResponse:
         decision = evaluate_action_execution(action)
         if not decision.allowed:
             if request.dry_run:
@@ -810,13 +845,22 @@ class ActionLedger:
         cursor and either finishes or pauses again at the next human step.
         """
 
-        action = self.get(action_id)
-        if action is None:
+        # A queued resume must not consume a later pause in the same session.
+        observed = self.get(action_id)
+        if observed is None:
             return None
-        if action.action_type != "account_create" or action.status != "awaiting_human":
+        with self._locked_action(action_id) as action:
+            if action is None:
+                return None
+            return self._resume(action, request, changed=action != observed)
+
+    def _resume(
+        self, action: ActionRecord, request: ActionDecisionRequest, *, changed: bool
+    ) -> ActionExecuteResponse:
+        if changed or action.action_type != "account_create" or action.status != "awaiting_human":
             decision = PolicyDecision(
                 allowed=False,
-                reason=f"cannot resume action with status {action.status}",
+                reason="action changed before resume" if changed else f"cannot resume action with status {action.status}",
                 required_approval_level="human",
             )
             error_action = action.model_copy(update={"decision": decision, "updated_at": datetime.now(UTC)})

@@ -1,6 +1,21 @@
-# Agent Org Phase 0 Connect
+# Agent Org
 
-Phase 0 Connect is a local-first control plane prototype. It uses mature tools where possible and keeps custom code limited to policy, audit, and orchestration boundaries.
+Agent Org is a local-first personal assistant for researching public sources, drafting replies and supervising browser workflows. The Control Room and Telegram share one API, action history and approval policy.
+
+```mermaid
+flowchart LR
+    UI[Control Room] --> API[org-control]
+    Telegram --> Hermes --> API
+    API --> Ledger[Action ledger and audit]
+    API --> Supervisor[LangGraph supervisor] --> LiteLLM --> Ollama
+    API --> Browser[Browser worker] --> Proxy[Egress proxy] --> Web[Public web]
+```
+
+## Try it
+
+With Python 3.12 and uv, run `uv run --directory services/org-control --frozen --extra dev pytest -q` from the repo root. This exercises the control plane without live credentials or a GPU. Stub responses test routing, not model quality.
+
+For a running installation, follow [operations](docs/operations.md) from the primary checkout only. Open [Control Room](http://127.0.0.1:3000), paste a fictional meeting note into Daily Assistant and request a draft reply. Check the result and look up its request ID in the audit viewer. Nothing is sent. Keep the application on loopback: the local proxy supplies privileged credentials.
 
 ## What runs now
 
@@ -197,7 +212,7 @@ docker compose up -d --build
 
 Open `http://127.0.0.1:3000`.
 
-The browser no longer asks for tokens. The Control Room Docker proxy reads `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` from local `.env`. It injects the gateway token only for allowlisted `/api/...` routes and injects the human approval token only for the approve endpoint. The tokens are not committed and are not stored in browser `localStorage`.
+The Control Room Docker proxy reads distinct `ORG_CONTROL_GATEWAY_TOKEN` and `HUMAN_APPROVAL_TOKEN` values from local `.env`. It supplies the gateway token on allowlisted API routes and the human token for approval and rejection. A gateway alone can reject a proposal but cannot revoke approval. Tokens do not belong in Git or browser storage.
 
 Verify the Control Room path:
 

@@ -361,6 +361,9 @@ jobs:
         working-directory: apps/control-room
         run: npm ci
 
+      - name: Test queue status and maintenance reporting
+        run: node --test apps/control-room/src/actionStatus.test.mjs scripts/publish-maintenance.test.cjs
+
       - name: Audit shipped dependencies
         working-directory: apps/control-room
         # The deployed artifact is static HTML/JS/CSS; the build tooling (vite, esbuild) is

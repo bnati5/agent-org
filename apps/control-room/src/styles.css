@@ -1331,6 +1331,7 @@ select:focus {
   color: var(--red);
 }
 
+.status-pill.awaiting_human,
 .status-pill.proposed,
 .status-pill.approved {
   border-color: #fcd34d;

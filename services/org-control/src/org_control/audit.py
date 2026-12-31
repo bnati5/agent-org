@@ -9,13 +9,24 @@ from org_control.config import Settings
 from org_control.models import AuditRecord
 
 
+SECRET_FIELD = (
+    r"api[ _-]?key|token|secret|password|passwd|credentials?|authorization|"
+    r"cookies?|private[ _-]?key|access[ _-]?key"
+)
+SECRET_KEY = re.compile(rf"(?:{SECRET_FIELD})$", re.IGNORECASE)
 SECRET_PATTERNS = [
+    re.compile(r"(?i)\bcookie\s*:\s*.+"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"""(?i)authorization['"]?\s*[:=]\s*['"]?basic\s+[A-Za-z0-9+/=]+"""),
+    re.compile(
+        rf"""(?i)(?:{SECRET_FIELD})['"]?\s*[:=]\s*"""
+        r'''(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s'"]+)'''
+    ),
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}\b"),
-    re.compile(r"(?i)(api[_-]?key|token|secret|password|credential|client[_-]?secret)\s*[:=]\s*['\"]?[^'\"\s]+"),
+    re.compile(r"(?i)\bhttps?://[^\s/@]+@[^\s'\"]+"),
     re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mongodb|redis)://[^@\s]+@[^'\"]+"),
 ]
 
@@ -38,15 +49,22 @@ def summarize_message(message: str, limit: int = 160) -> str:
     return f"{clean[: limit - 3]}..."
 
 
-def redact_value(value):
+def redact_value(value, *, secrets: tuple[str, ...] = ()):
     if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[redacted]")
         return redact_text(value)
     if isinstance(value, list):
-        return [redact_value(item) for item in value]
+        return [redact_value(item, secrets=secrets) for item in value]
     if isinstance(value, tuple):
-        return tuple(redact_value(item) for item in value)
+        return tuple(redact_value(item, secrets=secrets) for item in value)
     if isinstance(value, dict):
-        return {redact_text(str(key)): redact_value(item) for key, item in value.items()}
+        return {
+            redact_value(str(key), secrets=secrets): (
+                "[redacted]" if SECRET_KEY.search(str(key).strip()) else redact_value(item, secrets=secrets)
+            )
+            for key, item in value.items()
+        }
     return value
 
 
@@ -54,6 +72,8 @@ class AuditLogger:
     def __init__(self, settings: Settings):
         self.audit_dir = settings.audit_dir
         self.retention_days = settings.audit_retention_days
+        tokens = (settings.org_control_gateway_token, settings.human_approval_token, settings.litellm_api_key)
+        self._secrets = tuple(sorted({t.strip() for t in tokens if t.strip()}, key=len, reverse=True))
 
     def _path_for(self, when: datetime | None = None) -> Path:
         when = when or datetime.now(UTC)
@@ -73,19 +93,14 @@ class AuditLogger:
             if audit_date < cutoff:
                 path.unlink(missing_ok=True)
 
+    def _sanitize(self, record: AuditRecord) -> AuditRecord:
+        fields = record.model_dump(exclude={"timestamp", "event_type", "allowed"})
+        safe = {name: redact_value(value, secrets=self._secrets) for name, value in fields.items()}
+        safe["message_summary"] = summarize_message(safe["message_summary"])
+        return record.model_copy(update=safe)
+
     def write(self, record: AuditRecord) -> AuditRecord:
-        safe_record = record.model_copy(
-            update={
-                "from_agent": redact_text(record.from_agent),
-                "to_agent": redact_text(record.to_agent),
-                "department": redact_text(record.department),
-                "reason": redact_text(record.reason),
-                "message_summary": summarize_message(record.message_summary),
-                "model_used": redact_text(record.model_used) if record.model_used else None,
-                "trace_id": redact_text(record.trace_id) if record.trace_id else None,
-                "metadata": redact_value(record.metadata),
-            }
-        )
+        safe_record = self._sanitize(record)
         self.audit_dir.mkdir(parents=True, exist_ok=True)
         self.prune_old(safe_record.timestamp)
         path = self._path_for(safe_record.timestamp)
@@ -104,5 +119,5 @@ class AuditLogger:
                         continue
                     data = json.loads(line)
                     if data.get("request_id") == request_id:
-                        records.append(AuditRecord.model_validate(data))
+                        records.append(self._sanitize(AuditRecord.model_validate(data)))
         return records

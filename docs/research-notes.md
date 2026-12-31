@@ -1,5 +1,11 @@
 # Research Notes
 
+## Release stabilization review
+
+The UI review found that paused workflows were counted as closed. Queue status now distinguishes a human checkpoint from a new proposal. Ledger review found atomic replacement alone did not serialize competing decisions. Each action now has a stable sibling lock spanning validation and execution. This does not guarantee exactly-once effects after process crashes. Authorization comes from verified headers, not the submitted actor name.
+
+The runtime review identified truncated JSON and unfinished jobs at shutdown. Audit review covered configured credentials as well as recognizable token patterns. The maintenance review found that a missing issue label prevented reporting; reporting must still fail the job when checks fail. Offline regression tests do not establish live Telegram delivery or reboot recovery.
+
 ## Phase 3 architecture research (2026-06-12)
 
 A multi-agent research pass (six agents, web plus repo, with an adversarial critique) informed

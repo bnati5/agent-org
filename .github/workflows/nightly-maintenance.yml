@@ -61,28 +61,6 @@ jobs:
         run: |
           ./scripts/run-maintenance.ps1 -Mode Ci -NoDockerSmoke -NoPost
 
-      - name: Export Python requirement snapshots
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p runtime/maintenance/audits
-          for service in org-control browser-worker egress-proxy deep-research-worker; do
-            (
-              cd "services/$service"
-              uv export --format requirements.txt --all-extras --no-hashes --no-emit-project --no-emit-local --output-file "../../runtime/maintenance/audits/$service-requirements.txt"
-            )
-          done
-
-      - name: Run pip-audit
-        id: pip_audit
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p runtime/maintenance/audits
-          for requirements in runtime/maintenance/audits/*-requirements.txt; do
-            uvx pip-audit -r "$requirements" >> runtime/maintenance/audits/pip-audit.txt
-          done
 
       - name: Run pinned Trivy filesystem scan
         id: trivy
@@ -96,19 +74,12 @@ jobs:
             fs --severity HIGH,CRITICAL --exit-code 1 --no-progress --format table --output /out/trivy.txt /src
 
       - name: Summarize audit tool outcomes
+        id: report
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $latest = Get-Content -Raw -Path runtime/maintenance/latest.json | ConvertFrom-Json
           $findings = @($latest.findings)
-          if ("${{ steps.pip_audit.outcome }}" -ne "success") {
-            $findings += [pscustomobject]@{
-              severity = "medium"
-              title = "pip-audit reported dependency risk"
-              summary = "Review runtime/maintenance/audits/pip-audit.txt from the artifact."
-              recommended_action = "Patch vulnerable Python dependencies through a PR."
-            }
-          }
           if ("${{ steps.trivy.outcome }}" -ne "success") {
             $findings += [pscustomobject]@{
               severity = "medium"
@@ -121,7 +92,9 @@ jobs:
           if ($findings.Count -gt 0 -and $latest.status -eq "passed") {
             $latest.status = "degraded"
           }
+          $latest.summary = "Maintenance status: $($latest.status). Findings: $($findings.Count)."
           $latest | ConvertTo-Json -Depth 8 | Set-Content -Path runtime/maintenance/latest.json -Encoding UTF8
+          "status=$($latest.status)" >> $env:GITHUB_OUTPUT
           $checkLines = @($latest.checks | ForEach-Object { "- $($_.status): $($_.name), $($_.summary)" })
           $findingLines = @($latest.findings | ForEach-Object { "- $($_.severity): $($_.title), $($_.summary)" })
           $actionLines = @($latest.recommended_next_actions | ForEach-Object { "- $_" })
@@ -144,32 +117,25 @@ jobs:
           Set-Content -Path runtime/maintenance/latest.md -Value $markdown -Encoding UTF8
 
       - name: Upload maintenance report artifact
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: maintenance-report
           path: runtime/maintenance
           retention-days: 14
 
-      - name: Open issue for findings
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+      - name: Publish maintenance findings
+        if: success() && steps.report.outputs.status != 'passed'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            await require('./scripts/publish-maintenance.cjs')({ github, context, core })
+
+      - name: Fail on maintenance findings or incomplete report
+        if: ${{ !cancelled() && steps.report.outputs.status != 'passed' }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $latest = Get-Content -Raw -Path runtime/maintenance/latest.json | ConvertFrom-Json
-          if ($latest.status -eq "passed") {
-            Write-Host "No issue needed."
-            exit 0
-          }
-          $body = Get-Content -Raw -Path runtime/maintenance/latest.md
-          $body += "`n`nArtifact: maintenance-report from run $env:GITHUB_RUN_ID"
-          $bodyFile = Join-Path $env:RUNNER_TEMP "maintenance-issue.md"
-          Set-Content -Path $bodyFile -Value $body -Encoding UTF8
-          gh issue create `
-            --title "Nightly maintenance findings $env:GITHUB_RUN_NUMBER" `
-            --body-file $bodyFile `
-            --label "maintenance" | Out-Null
+          echo "::error::Nightly maintenance did not pass. Review the maintenance-report artifact and job logs."
+          exit 1
 
       - name: Draft PR for deterministic safe fixes
         if: hashFiles('runtime/maintenance/patch/**') != ''

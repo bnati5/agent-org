@@ -25,6 +25,7 @@ so the rest of the test suite (which never submits a job) never touches disk or 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -33,11 +34,12 @@ from contextlib import closing
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from org_control.audit import redact_text, redact_value
+from org_control.audit import redact_text
 from org_control.config import Settings
 
 JOB_DETAIL_MAX_CHARS = 2_000
 _TERMINAL = {"done", "failed", "interrupted"}
+_SENSITIVE_KEY = re.compile(r"(token|password|secret|credential|api[_ -]?key|authorization|cookie)", re.I)
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -65,6 +67,9 @@ class JobRunner:
         self._db_path = settings.jobs_db_path
         self._lock = threading.Lock()
         self._executor: ThreadPoolExecutor | None = None
+        self._secrets = sorted(filter(None, (
+            settings.org_control_gateway_token, settings.human_approval_token, settings.litellm_api_key
+        )), key=len, reverse=True)
 
     # --- lifecycle ----------------------------------------------------------------
 
@@ -79,6 +84,8 @@ class JobRunner:
             return 0
         try:
             with self._lock, closing(self._connect()) as conn:
+                if self._executor is not None:
+                    return 0  # Recovery is for startup, not live work.
                 cursor = conn.execute(
                     "UPDATE jobs SET status = 'interrupted', updated_at = ?, "
                     "error = COALESCE(error, 'interrupted by restart') "
@@ -92,9 +99,12 @@ class JobRunner:
             return 0
 
     def shutdown(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            executor = self._executor
             self._executor = None
+        if executor is not None:
+            # Cancellation callbacks acquire the job lock.
+            executor.shutdown(wait=False, cancel_futures=True)
 
     # --- submit and query ----------------------------------------------------------
 
@@ -110,19 +120,24 @@ class JobRunner:
 
         job_id = uuid4().hex
         now = _now_iso()
-        safe_detail = json.dumps(redact_value(detail or {}), ensure_ascii=True)[:JOB_DETAIL_MAX_CHARS]
+        safe_detail = self._encode_detail(detail or {})
         with self._lock, closing(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, kind, status, action_id, created_at, updated_at, error, detail) "
                 "VALUES (?, ?, 'queued', ?, ?, ?, NULL, ?)",
-                (job_id, str(kind)[:64], action_id, now, now, safe_detail),
+                (job_id, self._clean(str(kind))[:64], self._clean(action_id) if action_id else action_id,
+                 now, now, safe_detail),
             )
             self._prune(conn)
+            # The worker needs this lock to claim the row. Enqueue failure rolls back the insert.
+            future = self._pool().submit(self._run, job_id, fn)
             conn.commit()
-            # Pool creation and the enqueue happen under the same lock, so two concurrent
-            # submits can never build two executors (and _pool stays lock-free, so there is
-            # no re-entrant acquisition of the non-reentrant lock).
-            self._pool().submit(self._run, job_id, fn)
+
+        def on_finished(result):
+            if result.cancelled():
+                self._set_status(job_id, "interrupted", error="cancelled on shutdown")
+
+        future.add_done_callback(on_finished)
         return job_id
 
     def get(self, job_id: str) -> dict | None:
@@ -150,22 +165,51 @@ class JobRunner:
 
     # --- internals -----------------------------------------------------------------
 
+    def _clean(self, text: str) -> str:
+        for secret in self._secrets:
+            text = text.replace(secret, "[redacted]")
+        return redact_text(text)
+
+    def _sanitize(self, value):
+        if isinstance(value, dict):
+            return {
+                self._clean(str(key)): "[redacted]" if _SENSITIVE_KEY.search(str(key))
+                else self._sanitize(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [self._sanitize(item) for item in value]
+        return self._clean(value) if isinstance(value, str) else value
+
+    def _encode_detail(self, detail: dict) -> str:
+        try:
+            encoded = json.dumps(self._sanitize(detail), allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            return "{}"
+        return encoded if len(encoded) <= JOB_DETAIL_MAX_CHARS else '{"truncated":true}'
+
     def _run(self, job_id: str, fn: Callable[[], object]) -> None:
-        self._set_status(job_id, "running")
+        if not self._set_status(job_id, "running"):
+            return
         try:
             fn()
         except BaseException as error:  # any failure becomes a clean failed record, never a hang
-            self._set_status(job_id, "failed", error=redact_text(str(error))[:240])
+            self._set_status(job_id, "failed", error=self._clean(str(error))[:240])
             return
         self._set_status(job_id, "done")
 
-    def _set_status(self, job_id: str, status: str, *, error: str | None = None) -> None:
+    def _set_status(self, job_id: str, status: str, *, error: str | None = None) -> bool:
+        expected = "running" if status in {"done", "failed"} else "queued"
         with self._lock, closing(self._connect()) as conn:
-            conn.execute(
-                "UPDATE jobs SET status = ?, updated_at = ?, error = COALESCE(?, error) WHERE job_id = ?",
-                (status, _now_iso(), error, job_id),
+            cursor = conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ?, error = COALESCE(?, error) "
+                "WHERE job_id = ? AND status = ?",
+                (status, _now_iso(), error, job_id, expected),
             )
+            if status in _TERMINAL:
+                self._prune(conn)
             conn.commit()
+            return cursor.rowcount == 1
 
     def _prune(self, conn: sqlite3.Connection) -> None:
         """Drop terminal jobs beyond the newest ``jobs_retention_max`` rows.
@@ -196,20 +240,26 @@ class JobRunner:
             timeout=self._settings.jobs_busy_timeout_seconds,
             check_same_thread=False,
         )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout = {int(self._settings.jobs_busy_timeout_seconds * 1000)}")
-        conn.execute(_CREATE_TABLE)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(_CREATE_TABLE)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
-    @staticmethod
-    def _row_to_dict(row: sqlite3.Row) -> dict:
+    def _row_to_dict(self, row: sqlite3.Row) -> dict:
         data = dict(row)
-        detail = data.get("detail")
-        if isinstance(detail, str) and detail:
+        for key in ("kind", "action_id", "error"):
+            if data[key]:
+                data[key] = self._clean(data[key])
+        detail = data.pop("detail")
+        data["detail"] = {}
+        if isinstance(detail, str) and 0 < len(detail) <= JOB_DETAIL_MAX_CHARS:
             try:
-                data["detail"] = json.loads(detail)
-            except ValueError:
-                data["detail"] = {}
-        else:
-            data["detail"] = {}
+                parsed = json.loads(detail)
+                if isinstance(parsed, dict):
+                    data["detail"] = json.loads(self._encode_detail(parsed))
+            except (ValueError, RecursionError):
+                pass
         return data

@@ -141,7 +141,7 @@ export default defineConfig(({ mode }) => {
               if (req.url === "/api/org/request") {
                 proxyReq.setHeader("X-Agent-Org-Surface", "control_room");
               }
-              if (req.url?.match(/^\/api\/actions\/[^/]+\/approve$/)) {
+              if (/^\/(?:api|v1)\/actions\/[^/]+\/(approve|reject)$/.test(splitPathAndQuery(req.url || "").pathname)) {
                 proxyReq.setHeader("X-Agent-Org-Human-Token", env.HUMAN_APPROVAL_TOKEN || "");
               }
             });
