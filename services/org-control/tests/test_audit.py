@@ -17,10 +17,19 @@ class AuditTests(TestCase):
             "Cookie: one=value; two=marker",
             "https://user:marker@example.org/",
             "X-Agent-Org-Human-Token: marker",
+            "DefaultEndpointsProtocol=https;AccountName=test;AccountKey=marker==;",
+            "SharedAccessSignature=sv=test&sig=marker",
+            '{"type":"service_account","private_key":"marker with spaces"}',
+            "eyJtest.eyJmarker.test",
+            "postgresql://test:marker@example.org/db",
+            "mysql://test:marker@example.org/db",
         ):
             with self.subTest(text=text):
                 self.assertTrue(contains_secret_like_text(text))
                 self.assertNotIn("marker", redact_text(text))
+
+    def test_access_key_identifier(self):
+        self.assertEqual(redact_text("AKIA" + "A" * 16), "[redacted]")
 
     def test_nested_keys_mask_entire_values_without_changing_operational_fields(self):
         for key in ("Authorization", "X-Agent-Org-Token", "clientSecret", "api_key", "password", "Cookie"):

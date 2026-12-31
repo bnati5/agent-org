@@ -11,7 +11,7 @@ from org_control.models import AuditRecord
 
 SECRET_FIELD = (
     r"api[ _-]?key|token|secret|password|passwd|credentials?|authorization|"
-    r"cookies?|private[ _-]?key|access[ _-]?key"
+    r"cookies?|private[ _-]?key|access[ _-]?key|accountkey|sharedaccesssignature"
 )
 SECRET_KEY = re.compile(rf"(?:{SECRET_FIELD})$", re.IGNORECASE)
 SECRET_PATTERNS = [
@@ -25,7 +25,7 @@ SECRET_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
     re.compile(r"\b\d{6,}:[A-Za-z0-9_\-]{30,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     re.compile(r"(?i)\bhttps?://[^\s/@]+@[^\s'\"]+"),
     re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mongodb|redis)://[^@\s]+@[^'\"]+"),
 ]
