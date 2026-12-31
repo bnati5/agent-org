@@ -2,6 +2,14 @@
 
 Agent Org is a local-first personal assistant for researching public sources, drafting replies and supervising browser workflows. The Control Room and Telegram share one API, action history and approval policy.
 
+**[Take the code tour](docs/code-tour.md)** | [Run locally](docs/operations.md) | [Security boundaries](SECURITY.md)
+
+![Control Room with a draft request on the left and a previous planning outcome on the right](docs/images/control-room.png)
+
+Control Room with fictional data and simulated API responses. The [walkthrough](docs/code-tour.md) shows the resulting draft and how to test the workflow without live accounts.
+
+## Architecture
+
 ```mermaid
 flowchart LR
     UI[Control Room] --> API[org-control]
@@ -38,9 +46,9 @@ For a running installation, follow [operations](docs/operations.md) from the pri
 
 Langfuse, Vikunja, n8n, MCP servers, OpenHands, and DeepSeek are documented future integration targets. Hermes and Telegram are prepared in Phase 0C, but they are not active by default without local Hermes setup and private tokens.
 
-## Verified baseline
+## Development history
 
-The initial Phase 0 Connect baseline is committed as `67e292e`.
+The phase notes below document incremental milestones, starting at `67e292e`. For current behavior, use the [code tour](docs/code-tour.md), tests and [CI workflow](.github/workflows/ci.yml). The [master plan](docs/master-plan.md) includes future work.
 
 ## GitHub Workflow
 
@@ -87,7 +95,7 @@ If `ORG_CONTROL_GATEWAY_TOKEN` is set in `.env`, protected `/v1` smoke calls use
 
 ```powershell
 cd C:\Projects\agent-org
-copy .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 cd services\org-control
 uv sync --extra dev
 uv run --extra dev pytest
@@ -113,8 +121,9 @@ Docker Desktop must be running first.
 
 ```powershell
 cd C:\Projects\agent-org
-copy .env.example .env
-docker compose config
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Replace template credentials with distinct private values before continuing.
+docker compose config --quiet
 docker compose up -d --build
 ```
 
@@ -314,7 +323,7 @@ Phase 0E now includes the first action ledger endpoints:
 - `POST /v1/actions/{action_id}/reject`
 - `POST /v1/actions/{action_id}/execute`
 
-`web_search` executes through internal SearXNG and returns bounded public search results through `org-control`. `browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service and internal `egress-proxy`. `web_scrape` extracts rendered public pages into bounded markdown, links, metadata, and optional screenshot output, then lets `org-control` run optional model cleanup. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. `browser_write` now executes one bounded browser action (click, type, select, or submit) on a public `http` or `https` page through the same isolated worker, but only after a human approves the proposed action; the worker keeps page loads read-only and opens the write window for a single approved step. Other higher-risk actions such as account creation and messages can be proposed and audited, but execution stays blocked until a later typed executor is added.
+`web_search` executes through internal SearXNG and returns bounded public search results through `org-control`. `browser_read` against public `http` and `https` URLs now executes through the isolated `browser-worker` service and internal `egress-proxy`. `web_scrape` extracts rendered public pages into bounded markdown, links, metadata, and optional screenshot output, then lets `org-control` run optional model cleanup. `browser_read` against `agent-org://local-test-page` remains a harmless local approval smoke target. `browser_write` now executes one bounded browser action (click, type, select, or submit) on a public `http` or `https` page through the same isolated worker, but only after a human approves the proposed action; the worker keeps page loads read-only and opens the write window for a single approved step. Supervised account creation supports human checkpoints. Message sending has no executor.
 `daily_assist` is auto-approved because it performs no external writes. It processes pasted text through transient ignored files under `runtime/daily-inputs/`, deletes them after execution or failure, and persists only bounded summaries, drafts, key points, next actions, sources, and worker stages.
 Approving an action requires `X-Agent-Org-Human-Token` matching `HUMAN_APPROVAL_TOKEN`; the gateway token alone cannot approve actions. Hermes reads this as `AGENT_ORG_CONTROL_HUMAN_TOKEN`, which `scripts\setup-org-control-token.ps1 -MirrorToHermes` mirrors into WSL2 without printing it.
 
