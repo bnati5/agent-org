@@ -93,6 +93,7 @@ def test_execute_excludes_duplicate_and_reject(ledgers, monkeypatch):
 def test_duplicate_resume_does_not_consume_next_pause(ledgers, monkeypatch):
     first, second, action = ledgers
     key = action.action_id
+    first.approve(key, HUMAN)
     first._write(action.model_copy(update={
         "action_type": "account_create", "status": "awaiting_human",
         "result": {"session_id": "local", "resume_index": 1},
@@ -106,3 +107,26 @@ def test_duplicate_resume_does_not_consume_next_pause(ledgers, monkeypatch):
     run.assert_called_once()
     assert second.get(key) == result.action
     assert result.action.result["resume_index"] == 2
+
+
+def test_transition_table_covers_statuses_and_terminal_states(ledgers):
+    from typing import get_args
+    from org_control.actions import ALLOWED_TRANSITIONS
+    from org_control.models import ActionStatus
+
+    assert set(ALLOWED_TRANSITIONS) == {None, *get_args(ActionStatus)}
+    for status in ("blocked", "failed", "executed", "rejected"):
+        assert not ALLOWED_TRANSITIONS[status]
+    first, second, action = ledgers
+    with pytest.raises(ValueError, match="invalid action transition"):
+        first._write(action.model_copy(update={"status": "executed"}))
+    assert second.get(action.action_id) == action
+
+
+def test_failed_replacement_preserves_record_and_cleans_temp(ledgers, monkeypatch):
+    first, second, action = ledgers
+    monkeypatch.setattr("org_control.actions.os.replace", Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        first.approve(action.action_id, HUMAN)
+    assert second.get(action.action_id) == action
+    assert {path.suffix for path in first.action_dir.iterdir()} == {".json", ".lock"}

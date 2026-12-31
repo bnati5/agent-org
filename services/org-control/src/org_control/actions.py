@@ -71,6 +71,19 @@ def _redact_action_value(value):
     return redact_value(value)
 
 
+# None is initial publication. Resuming can reach another human checkpoint.
+ALLOWED_TRANSITIONS = {
+    None: {"proposed", "approved", "blocked"},
+    "proposed": {"approved", "rejected"},
+    "approved": {"executed", "failed", "awaiting_human", "rejected"},
+    "awaiting_human": {"executed", "failed", "awaiting_human"},
+    "executed": set(),
+    "failed": set(),
+    "rejected": set(),
+    "blocked": set(),
+}
+
+
 class ActionLedger:
     def __init__(
         self,
@@ -125,6 +138,11 @@ class ActionLedger:
             yield self.get(safe_id)
 
     def _write(self, action: ActionRecord) -> ActionRecord:
+        # Existing records are mutated only while holding _locked_action.
+        previous = self.get(action.action_id)
+        origin = previous.status if previous else None
+        if action.status not in ALLOWED_TRANSITIONS[origin]:
+            raise ValueError(f"invalid action transition: {origin} -> {action.status}")
         safe_action = action.model_copy(
             update={
                 "proposer": redact_text(action.proposer),
@@ -138,10 +156,15 @@ class ActionLedger:
         )
         self.action_dir.mkdir(parents=True, exist_ok=True)
         target = self._path_for(safe_action.action_id)
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.action_dir, delete=False) as handle:
-            handle.write(safe_action.model_dump_json(indent=2) + "\n")
-            temp_path = Path(handle.name)
-        os.replace(temp_path, target)
+        handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.action_dir, delete=False)
+        try:
+            with handle:
+                handle.write(safe_action.model_dump_json(indent=2) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(handle.name, target)
+        finally:
+            Path(handle.name).unlink(missing_ok=True)
         return safe_action
 
     def _audit(
